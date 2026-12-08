@@ -1,0 +1,44 @@
+{
+  "recipe": "expanded",
+  "mode": "crope_logn",
+  "tokenizer": "llama2_32k",
+  "params_m": 71.32,
+  "W": 512,
+  "seed": 0,
+  "stages": {
+    "512": {
+      "steps": 2500,
+      "best_em": 59.38,
+      "sec": 637.7
+    },
+    "1k": {
+      "steps": 1750,
+      "best_em": 97.4,
+      "sec": 912.6
+    },
+    "8k": {
+      "steps": 4000,
+      "best_em": 94.92,
+      "sec": 5492.3
+    }
+  },
+  "evals": {
+    "8k_single": 100.0,
+    "8k_nb64": 92.32,
+    "8k_nb128": 73.44,
+    "8k_nb256": 25.65,
+    "8k_dense_nb64": 70.31,
+    "8k_vt16_ruler": 0.0,
+    "8k_vt16_deep": 99.33,
+    "32k_single": 100.0,
+    "64k_single": 97.0,
+    "128k_single": 96.0,
+    "256k_single": 62.0,
+    "512k_single": 35.0,
+    "32k_nb64": 96.25,
+    "64k_nb64": 94.06,
+    "128k_nb64": 83.75,
+    "256k_nb64": 64.06,
+    "512k_nb64": 32.81
+  }
+}

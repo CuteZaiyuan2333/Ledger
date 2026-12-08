@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PTE 对话测试台</title>
+<style>
+:root {
+  --bg: #f4f6f9; --panel: #ffffff; --panel2: #f9fafc; --ink: #1b2130; --muted: #5c6577; --faint: #8a93a3;
+  --line: #dde2ea; --accent: #2d58c8; --accent-ink: #ffffff; --user: #eef2fb; --danger: #b8322a; --ok: #23824f; --warn: #a86a12;
+  --c-full: #2d6cd4; --c-stream: #9a7417; --c-pte_kl: #16856a; --c-pte_qa: #c24a24; --c-rwkv: #7a4cc4;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11141a; --panel: #191d25; --panel2: #1e232c; --ink: #e5e8ee; --muted: #9ba4b3; --faint: #737c8b;
+    --line: #2b313c; --accent: #7d9df2; --accent-ink: #0f1420; --user: #232a38; --danger: #ef7a70; --ok: #5cc48c; --warn: #e2a64a;
+    --c-full: #75a2f0; --c-stream: #d4ad4f; --c-pte_kl: #4dc4a3; --c-pte_qa: #f08560; --c-rwkv: #ad8bf0;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11141a; --panel: #191d25; --panel2: #1e232c; --ink: #e5e8ee; --muted: #9ba4b3; --faint: #737c8b;
+  --line: #2b313c; --accent: #7d9df2; --accent-ink: #0f1420; --user: #232a38; --danger: #ef7a70; --ok: #5cc48c; --warn: #e2a64a;
+  --c-full: #75a2f0; --c-stream: #d4ad4f; --c-pte_kl: #4dc4a3; --c-pte_qa: #f08560; --c-rwkv: #ad8bf0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Segoe UI", sans-serif;
+  display: flex; flex-direction: column;
+}
+.num { font-variant-numeric: tabular-nums; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
+header {
+  display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+header .sub { color: var(--muted); font-size: 12.5px; }
+header .spacer { flex: 1; }
+button {
+  font: inherit; font-size: 13px; color: var(--ink); background: var(--panel2); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 10px; cursor: pointer;
+}
+button:hover { border-color: var(--faint); }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; padding: 6px 18px; }
+button.danger { color: var(--danger); }
+button:disabled { opacity: .45; cursor: default; }
+
+main { flex: 1; min-height: 0; overflow-x: auto; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(300px, 1fr); gap: 10px; padding: 10px 12px; }
+.col { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.col.off { opacity: .62; }
+.head { padding: 9px 11px 8px; border-bottom: 1px solid var(--line); border-top: 3px solid var(--hue); display: flex; flex-direction: column; gap: 4px; }
+.title { display: flex; align-items: center; gap: 8px; }
+.title b { font-size: 14.5px; font-weight: 650; }
+.title .spacer { flex: 1; }
+.desc { color: var(--muted); font-size: 12px; }
+.pill { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.pill.ready { color: var(--ok); } .pill.busy { color: var(--warn); } .pill.down { color: var(--danger); }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 8px; margin-top: 2px; }
+.metric span { display: block; color: var(--faint); font-size: 11px; letter-spacing: .02em; }
+.metric strong { font-weight: 600; }
+.last { color: var(--muted); font-size: 12px; min-height: 18px; }
+.tools { display: flex; gap: 6px; align-items: center; }
+.tools label { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); cursor: pointer; margin-right: auto; }
+.tools button { font-size: 12px; padding: 2px 8px; }
+.msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 11px; display: flex; flex-direction: column; gap: 10px; }
+.msg { white-space: pre-wrap; word-break: break-word; }
+.msg.user { background: var(--user); border-radius: 8px; padding: 7px 10px; align-self: stretch; }
+.msg.user .more { color: var(--accent); cursor: pointer; font-size: 12px; display: inline-block; margin-top: 4px; }
+.msg.bot { padding: 2px 2px 0; }
+.msg .meta { display: block; margin-top: 5px; color: var(--faint); font-size: 11.5px; white-space: normal; }
+.msg.bot.live::after { content: "▍"; color: var(--hue); animation: blink 1s steps(2) infinite; }
+.msg .err { color: var(--danger); }
+.empty { color: var(--faint); font-size: 12.5px; text-align: center; margin-top: 30px; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .msg.bot.live::after { animation: none; } }
+
+footer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px 12px; display: flex; flex-direction: column; gap: 8px; }
+textarea {
+  width: 100%; min-height: 64px; max-height: 38vh; resize: vertical; font: inherit; color: var(--ink); background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+}
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px 2px 8px; font-size: 12.5px; cursor: pointer; user-select: none; background: var(--panel2); }
+.chip i { width: 9px; height: 9px; border-radius: 50%; background: var(--hue); opacity: .28; }
+.chip.on { border-color: var(--hue); }
+.chip.on i { opacity: 1; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: transparent; padding: 3px 10px; }
+.seg button.on { background: var(--accent); color: var(--accent-ink); }
+.field { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.field input { width: 76px; font: inherit; font-size: 12.5px; color: var(--ink); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.count { color: var(--faint); font-size: 12px; }
+.spacer { flex: 1; }
+.toast { position: fixed; right: 16px; bottom: 120px; background: var(--ink); color: var(--bg); padding: 8px 12px; border-radius: 6px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 420px; }
+.toast.show { opacity: .94; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>PTE 对话测试台</h1>
+    <div class="sub">School-A100 · 每个模型各自保存对话历史 · 每轮按完整历史重新预填充 · 贪心解码时与评测口径一致</div>
+  </div>
+  <div class="spacer"></div>
+  <button id="theme" title="切换明暗">明暗</button>
+  <button id="export">导出全部</button>
+  <button id="clearAll" class="danger">全部清空</button>
+</header>
+<main id="cols"></main>
+<footer>
+  <textarea id="box" placeholder="输入消息。Ctrl/⌘ + Enter 发送。可把长材料直接粘贴进来,或用「附加文件」读入文本。"></textarea>
+  <div class="row">
+    <div class="chips" id="chips"></div>
+    <button id="allBtn">全选</button>
+    <div class="seg" id="mode" title="同时:并发发给所选模型(同卡模型会互相分走算力);依次:一个接一个,计时更干净">
+      <button data-v="parallel" class="on">同时</button><button data-v="sequential">依次</button>
+    </div>
+    <label class="field">生成上限 <input id="maxNew" type="number" min="1" max="8192" value="512"></label>
+    <label class="field">温度 <input id="temp" type="number" min="0" max="2" step="0.1" value="0"></label>
+    <label class="field">top-p <input id="topp" type="number" min="0.05" max="1" step="0.05" value="1"></label>
+    <label class="field"><input id="file" type="file" accept=".txt,.md,.json,.csv,.py,.tex" hidden><button id="fileBtn" type="button">附加文件</button></label>
+    <span class="count num" id="chars"></span>
+    <div class="spacer"></div>
+    <button id="stop" class="danger" disabled>停止</button>
+    <button id="send" class="primary">发送</button>
+  </div>
+</footer>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fmt = n => n == null ? "—" : Number(n).toLocaleString("en-US");
+let models = [], sessions = {}, selected = new Set(JSON.parse(localStorageGet("arena.sel") || "null") || []);
+let live = {};            // 模型 → {userEl, botEl} 正在流式输出
+let lastSig = "";
+let sending = false;
+
+function localStorageGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+function toast(t) { const e = $("#toast"); e.textContent = t; e.classList.add("show"); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove("show"), 3500); }
+
+function metaLine(meta) {
+  if (!meta) return "";
+  const c = meta.cache_end || {};
+  const parts = [`提示 ${fmt(meta.prompt_tokens)}`, `生成 ${fmt(meta.gen_tokens)}`, `上下文 ${fmt(meta.context_tokens)}`,
+    `预填充 ${meta.prefill_s}s`, meta.decode_tok_s ? `${meta.decode_tok_s} 词元/秒` : null,
+    c.mib != null ? `缓存 ${c.mib} MiB` : null,
+    {eos: "正常结束", length: "达到生成上限", cancel: "已停止", stop_text: "遇到下一轮前缀"}[meta.stop] || meta.stop];
+  return parts.filter(Boolean).join(" · ");
+}
+
+function userMsg(text) {
+  const d = el("div", "msg user");
+  if (text.length > 360) {                 // 长材料只显示开头和结尾(问题通常在末尾)
+    const short = text.slice(0, 160) + `\n…… 中间省略 ${fmt(text.length - 320)} 字 ……\n` + text.slice(-160);
+    const body = el("span", null, short);
+    const more = el("span", "more", `展开全文(${fmt(text.length)} 字)`);
+    let open = false;
+    more.onclick = () => { open = !open; body.textContent = open ? text : short; more.textContent = open ? "收起" : `展开全文(${fmt(text.length)} 字)`; };
+    d.append(body, el("br"), more);
+  } else d.textContent = text;
+  return d;
+}
+function botMsg(text, meta) {
+  const d = el("div", "msg bot");
+  d.append(el("span", "txt", text));
+  if (meta) d.append(el("span", "meta num", metaLine(meta)));
+  return d;
+}
+
+function lastMeta(s) {
+  for (let i = s.messages.length - 1; i >= 0; i--) if (s.messages[i].meta) return s.messages[i].meta;
+  return null;
+}
+
+function renderCols() {
+  const root = $("#cols");
+  root.textContent = "";
+  for (const m of models) {
+    const s = sessions[m.key] || { messages: [], context_tokens: 0, processed_tokens: 0 };
+    const col = el("section", "col" + (m.online ? "" : " off"));
+    col.style.setProperty("--hue", `var(--c-${m.key})`);
+    col.id = "col-" + m.key;
+    const head = el("div", "head");
+    const title = el("div", "title");
+    title.append(el("b", null, m.name), el("span", "spacer"));
+    const st = !m.online ? ["down", "离线"] : (m.generating || m.busy) ? ["busy", "生成中"] : ["ready", "就绪"];
+    const pill = el("span", "pill " + st[0], st[1]);
+    const v = m.validation && m.validation.startup;
+    pill.title = m.online ? `GPU ${m.gpu} · 显存 ${m.mem_gib} GiB · 自检${v && v.passed ? "通过" : "未知"}${v && v.kl_max != null ? " · KL " + v.kl_max.toExponential(1) : ""}${v && v.cos != null ? " · cos " + v.cos.toFixed(5) : ""}` : "模型进程未连通(载入中或未启动)";
+    title.append(pill);
+    head.append(title, el("div", "desc", m.desc));
+    const lm = lastMeta(s);
+    const turns = s.messages.filter(x => x.role === "user").length;
+    const metrics = el("div", "metrics");
+    const cache = lm && lm.cache_end && lm.cache_end.mib != null ? `${lm.cache_end.mib} MiB` : "—";
+    for (const [k, val] of [["当前上下文", fmt(s.context_tokens) + " 词元"], ["缓存占用", cache], ["轮次", fmt(turns)],
+                             ["累计处理", fmt(s.processed_tokens) + " 词元"], ["上轮预填充", lm ? lm.prefill_s + " s" : "—"], ["上轮解码", lm && lm.decode_tok_s ? lm.decode_tok_s + " 词元/秒" : "—"]]) {
+      const d = el("div", "metric"); d.append(el("span", null, k), el("strong", "num", val)); metrics.append(d);
+    }
+    head.append(metrics);
+    const tools = el("div", "tools");
+    const lab = el("label"); const cb = el("input"); cb.type = "checkbox"; cb.checked = selected.has(m.key);
+    cb.onchange = () => { cb.checked ? selected.add(m.key) : selected.delete(m.key); saveSel(); renderChips(); };
+    lab.append(cb, document.createTextNode("发送到此模型"));
+    const undo = el("button", null, "撤销上一轮"); undo.onclick = () => post("/api/undo", { targets: [m.key] }).then(refresh);
+    const clr = el("button", "danger", "清空"); clr.onclick = () => { if (confirm(`清空「${m.name}」的全部对话?`)) post("/api/clear", { targets: [m.key] }).then(refresh); };
+    tools.append(lab, undo, clr);
+    head.append(tools);
+    const msgs = el("div", "msgs"); msgs.id = "msgs-" + m.key;
+    if (!s.messages.length) msgs.append(el("div", "empty", "暂无对话"));
+    for (const x of s.messages) msgs.append(x.role === "user" ? userMsg(x.content) : botMsg(x.content, x.meta));
+    col.append(head, msgs);
+    root.append(col);
+  }
+  requestAnimationFrame(() => { for (const b of document.querySelectorAll(".msgs")) if (!(b.id.slice(5) in keepScroll)) b.scrollTop = b.scrollHeight; else b.scrollTop = keepScroll[b.id.slice(5)]; keepScroll = {}; });
+}
+let keepScroll = {};
+
+function renderChips() {
+  const root = $("#chips"); root.textContent = "";
+  for (const m of models) {
+    const c = el("span", "chip" + (selected.has(m.key) ? " on" : ""));
+    c.style.setProperty("--hue", `var(--c-${m.key})`);
+    c.append(el("i"), document.createTextNode(m.name));
+    c.onclick = () => { selected.has(m.key) ? selected.delete(m.key) : selected.add(m.key); saveSel(); renderChips(); syncChecks(); };
+    root.append(c);
+  }
+  $("#allBtn").textContent = selected.size === models.length ? "全不选" : "全选";
+}
+function syncChecks() { for (const m of models) { const cb = $(`#col-${m.key} .tools input`); if (cb) cb.checked = selected.has(m.key); } }
+function saveSel() { localStorageSet("arena.sel", JSON.stringify([...selected])); }
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return r.ok ? r.json().catch(() => ({})) : Promise.reject(await r.text());
+}
+
+async function refresh() {
+  try {
+    const r = await (await fetch("/api/state")).json();
+    models = r.models;
+    const sig = JSON.stringify([r.sessions, r.models.map(m => [m.online, m.busy, m.generating])]);
+    if (!sending && sig !== lastSig) {
+      lastSig = sig; sessions = r.sessions;
+      keepScroll = {};                        // 保留用户正在回看的滚动位置
+      for (const m of models) { const b = $("#msgs-" + m.key); if (b && b.scrollHeight - b.scrollTop - b.clientHeight > 40) keepScroll[m.key] = b.scrollTop; }
+      if (!selected.size && !localStorageGet("arena.sel")) models.forEach(m => selected.add(m.key));
+      renderCols();
+    }
+    else for (const m of models) {           // 生成中只更新状态灯,不重绘消息
+      const p = $(`#col-${m.key} .pill`); const col = $(`#col-${m.key}`);
+      if (p) { const st = !m.online ? ["down", "离线"] : (m.generating || m.busy) ? ["busy", "生成中"] : ["ready", "就绪"]; p.className = "pill " + st[0]; p.textContent = st[1]; }
+      if (col) col.classList.toggle("off", !m.online);
+    }
+    renderChips();
+  } catch (e) { toast("中转服务没有响应"); }
+}
+
+function onEvent(ev) {
+  if (ev.type === "all_done") return;
+  const key = ev.model, box = $("#msgs-" + key);
+  if (!box) return;
+  let L = live[key];
+  if (ev.type === "begin") {
+    const empty = box.querySelector(".empty"); if (empty) empty.remove();
+    const u = userMsg(ev.text || pendingText);
+    const b = botMsg(""); b.classList.add("live");
+    b.append(el("span", "meta num", "等待模型…"));
+    box.append(u, b);
+    live[key] = L = { u, b };
+  } else if (!L) return;
+  const meta = L.b.querySelector(".meta"), txt = L.b.querySelector(".txt");
+  if (ev.type === "queued") meta.textContent = "排队中(该模型正在处理上一条)";
+  else if (ev.type === "start") meta.textContent = `预填充 ${fmt(ev.prompt_tokens)} 词元…`;
+  else if (ev.type === "delta") { if (txt.textContent === "") meta.textContent = "生成中…"; txt.textContent += ev.text; }
+  else if (ev.type === "done") { txt.textContent = ev.text; meta.textContent = metaLine(ev); L.b.classList.remove("live"); }
+  else if (ev.type === "error") { L.b.classList.remove("live"); txt.textContent = ""; meta.textContent = ""; meta.append(el("span", "err", "出错:" + ev.msg + "(本轮未写入历史)")); L.u.style.opacity = .5; delete live[key]; }
+  else if (ev.type === "saved") delete live[key];
+  const near = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+  if (near || ev.type === "begin") box.scrollTop = box.scrollHeight;
+}
+
+let pendingText = "";
+async function send() {
+  const text = $("#box").value;
+  const targets = models.filter(m => selected.has(m.key) && m.online).map(m => m.key);
+  if (!text.trim()) return toast("消息为空");
+  if (!targets.length) return toast("没有选中在线的模型");
+  const off = models.filter(m => selected.has(m.key) && !m.online).map(m => m.name);
+  if (off.length) toast("跳过离线模型:" + off.join("、"));
+  sending = true; pendingText = text; live = {};
+  $("#send").disabled = true; $("#stop").disabled = false;
+  $("#box").value = ""; updateChars();
+  const body = { text, targets, mode: $("#mode .on").dataset.v, max_new_tokens: +$("#maxNew").value || 512,
+                 temperature: +$("#temp").value || 0, top_p: +$("#topp").value || 1 };
+  try {
+    const r = await fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) { toast(await r.text()); $("#box").value = text; }
+    else {
+      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) onEvent(JSON.parse(line)); }
+      }
+    }
+  } catch (e) { toast("连接中断:" + e); }
+  sending = false; live = {};
+  $("#send").disabled = false; $("#stop").disabled = true;
+  refresh();
+}
+
+function updateChars() { const n = $("#box").value.length; $("#chars").textContent = n ? `${fmt(n)} 字符` : ""; }
+
+$("#send").onclick = send;
+$("#stop").onclick = () => post("/api/cancel", { targets: models.map(m => m.key) });
+$("#box").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!sending) send(); } });
+$("#box").addEventListener("input", updateChars);
+$("#allBtn").onclick = () => { if (selected.size === models.length) selected.clear(); else models.forEach(m => selected.add(m.key)); saveSel(); renderChips(); syncChecks(); };
+for (const b of document.querySelectorAll("#mode button")) b.onclick = () => { document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x === b)); };
+$("#fileBtn").onclick = () => $("#file").click();
+$("#file").onchange = async e => { const f = e.target.files[0]; if (!f) return; const t = await f.text(); const box = $("#box"); box.value += (box.value ? "\n" : "") + t; updateChars(); toast(`已读入 ${f.name}(${fmt(t.length)} 字符)`); e.target.value = ""; };
+$("#export").onclick = () => { location.href = "/api/export"; };
+$("#clearAll").onclick = () => { if (confirm("清空全部五个模型的对话?")) post("/api/clear", { targets: models.map(m => m.key) }).then(refresh); };
+$("#theme").onclick = () => { const r = document.documentElement; const cur = r.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); r.dataset.theme = cur === "dark" ? "light" : "dark"; localStorageSet("arena.theme", r.dataset.theme); };
+{ const t = localStorageGet("arena.theme"); if (t) document.documentElement.dataset.theme = t; }
+
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

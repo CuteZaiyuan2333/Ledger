@@ -1,0 +1,68 @@
+{
+  "layers": 24,
+  "mode": "full_attn",
+  "tokenizer": "llama2_32k",
+  "params_m": 109.87,
+  "W": 0,
+  "seed": 0,
+  "steps": 7630,
+  "sec": 17358.3,
+  "curve": {
+    "1000": {
+      "tok_m": 131.1,
+      "train_loss": 3.6308,
+      "val8k_ppl": 37.64
+    },
+    "2000": {
+      "tok_m": 262.1,
+      "train_loss": 3.1166,
+      "val8k_ppl": 24.93
+    },
+    "3000": {
+      "tok_m": 393.2,
+      "train_loss": 3.1022,
+      "val8k_ppl": 21.7
+    },
+    "4000": {
+      "tok_m": 524.3,
+      "train_loss": 2.9714,
+      "val8k_ppl": 19.71
+    },
+    "5000": {
+      "tok_m": 655.4,
+      "train_loss": 2.9516,
+      "val8k_ppl": 18.44
+    },
+    "6000": {
+      "tok_m": 786.4,
+      "train_loss": 2.7968,
+      "val8k_ppl": 17.58
+    },
+    "7000": {
+      "tok_m": 917.5,
+      "train_loss": 2.8559,
+      "val8k_ppl": 17.05
+    },
+    "7630": {
+      "tok_m": 1000.1,
+      "train_loss": 2.8278,
+      "val8k_ppl": 16.88
+    }
+  },
+  "eval_8k_512win": {
+    "ppl": 17.54,
+    "nll": 2.8643,
+    "top1": 43.9,
+    "top5": 66.24,
+    "entropy_nat": 2.895,
+    "windows": 512
+  },
+  "eval_32k_64win": {
+    "ppl": 19.35,
+    "windows": 64
+  },
+  "eval_64k_32win": {
+    "ppl": 21.79,
+    "windows": 32
+  }
+}

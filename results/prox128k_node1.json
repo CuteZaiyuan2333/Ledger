@@ -1,0 +1,56 @@
+{
+  "/root/FreqDomainLab/p0_l2_crope_logn_ruler_s2.pt": {
+    "mode": "crope_logn",
+    "prox_512": {
+      "em": 99.69,
+      "correct": 319,
+      "total": 320,
+      "max_dist": 512,
+      "mean_dist": 280.3
+    },
+    "prox_8k": {
+      "em": 99.69,
+      "correct": 319,
+      "total": 320,
+      "max_dist": 8010,
+      "mean_dist": 4047.0
+    },
+    "uniform_160q_sanity": 87.5
+  },
+  "/root/FreqDomainLab/rep_t1_horizon_16k_32k_s2_32k.pt": {
+    "mode": "crope_logn",
+    "prox_512": {
+      "em": 99.69,
+      "correct": 319,
+      "total": 320,
+      "max_dist": 512,
+      "mean_dist": 280.3
+    },
+    "prox_8k": {
+      "em": 99.69,
+      "correct": 319,
+      "total": 320,
+      "max_dist": 8010,
+      "mean_dist": 4047.0
+    },
+    "uniform_160q_sanity": 98.75
+  },
+  "/root/FreqDomainLab/p0_l2_rope_base_ruler_s0.pt": {
+    "mode": "rope_base",
+    "prox_512": {
+      "em": 78.75,
+      "correct": 252,
+      "total": 320,
+      "max_dist": 512,
+      "mean_dist": 280.3
+    },
+    "prox_8k": {
+      "em": 79.38,
+      "correct": 254,
+      "total": 320,
+      "max_dist": 8010,
+      "mean_dist": 4047.0
+    },
+    "uniform_160q_sanity": 8.12
+  }
+}

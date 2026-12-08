@@ -1,0 +1,21 @@
+{
+  "task": "fwe",
+  "mode": "full_attn",
+  "tokenizer": "llama2_32k",
+  "params_m": 71.32,
+  "W": 0,
+  "seed": 0,
+  "results": {
+    "step15000": {
+      "4k": {
+        "em": 81.5
+      },
+      "8k": {
+        "em": 10.0
+      },
+      "32k": {
+        "em": 1.0
+      }
+    }
+  }
+}

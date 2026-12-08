@@ -1,0 +1,21 @@
+{
+  "task": "fwe",
+  "mode": "crope_logn",
+  "tokenizer": "llama2_32k",
+  "params_m": 71.32,
+  "W": 512,
+  "seed": 0,
+  "results": {
+    "step15000": {
+      "4k": {
+        "em": 71.0
+      },
+      "8k": {
+        "em": 79.5
+      },
+      "32k": {
+        "em": 73.0
+      }
+    }
+  }
+}

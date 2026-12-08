@@ -1,0 +1,34 @@
+{
+  "init": "/root/FreqDomainLab/p0_l2_crope_logn_ruler_s2.pt",
+  "mode": "crope_logn",
+  "tokenizer": "llama2_32k",
+  "W": 512,
+  "stages": {
+    "16k": {
+      "train": {
+        "steps": 2000,
+        "sec": 3878.8
+      },
+      "evals": {
+        "32k_nb64": 98.44,
+        "64k_nb64": 98.59,
+        "128k_nb64": 96.72,
+        "256k_nb64": 85.62,
+        "512k_nb64": 58.12
+      }
+    },
+    "32k": {
+      "train": {
+        "steps": 2000,
+        "sec": 8719.1
+      },
+      "evals": {
+        "32k_nb64": 98.91,
+        "64k_nb64": 98.75,
+        "128k_nb64": 98.59,
+        "256k_nb64": 90.0,
+        "512k_nb64": 70.62
+      }
+    }
+  }
+}

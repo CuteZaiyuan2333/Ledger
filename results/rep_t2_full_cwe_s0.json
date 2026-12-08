@@ -1,0 +1,28 @@
+{
+  "task": "cwe",
+  "mode": "full_attn",
+  "tokenizer": "llama2_32k",
+  "params_m": 71.32,
+  "W": 0,
+  "seed": 0,
+  "results": {
+    "step15000": {
+      "4k": {
+        "em": 99.0,
+        "word_acc": 99.9
+      },
+      "8k": {
+        "em": 98.5,
+        "word_acc": 99.75
+      },
+      "16k": {
+        "em": 99.0,
+        "word_acc": 99.7
+      },
+      "32k": {
+        "em": 34.0,
+        "word_acc": 84.9
+      }
+    }
+  }
+}
