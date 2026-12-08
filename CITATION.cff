@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "Ledger: Sublinear KV-Cache Attention via Token Last Occurrences"
+message: "If you use this software or paper, please cite it as below."
+type: software
+authors:
+  - family-names: Li
+    given-names: Yuyue
+    email: 20242803@stu.cqu.edu.cn
+    affiliation: "National Elite Institute of Engineering, Chongqing University"
+repository-code: "https://github.com/Mr-Skeleton-Max/Ledger"
+license: Apache-2.0
+version: "1.0.0"
+date-released: "2026-12-08"
+keywords:
+  - transformer
+  - attention-mechanism
+  - kv-cache
+  - long-context
+  - sparse-attention
+  - length-extrapolation
+  - triton
