@@ -141,13 +141,14 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--steps", type=int, default=7630)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--data-dir", default="data/pg19_l2")
     args = ap.parse_args()
 
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.manual_seed(args.seed); np.random.seed(args.seed)
 
-    tr = np.memmap("/root/autodl-tmp/pg19_l2/train_pg19_l2.bin", dtype=np.uint16, mode="r")
-    va = np.memmap("/root/autodl-tmp/pg19_l2/val_pg19_l2.bin", dtype=np.uint16, mode="r")
+    tr = np.memmap(os.path.join(args.data_dir, "train_pg19_l2.bin"), dtype=np.uint16, mode="r")
+    va = np.memmap(os.path.join(args.data_dir, "val_pg19_l2.bin"), dtype=np.uint16, mode="r")
 
     if args.mode == "full_attn":
         m = FullAttnModel(vocab_size=32000, n_layers=args.layers, d_model=512, n_heads=4, d_ff=1408, rope_base=100000.0).cuda()

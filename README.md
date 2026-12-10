@@ -85,7 +85,15 @@ r_s = expiry(tokens, W=512)           # Closed readable intervals I(s) = [s, r(s
 index = Index.build(tokens, W=512)    # Shared across all layers and attention heads
 ```
 
-### 2. Reproducing Paper Experiments
+### 2. Preparing Datasets
+
+```bash
+# Downloads Llama-2 32k tokenizer.model (if absent) and builds uint16 binary shards
+# under data/fw30m_l2/ (FineWeb-Edu) and data/pg19_l2/ (PG19)
+python experiments/prepare_data.py --dataset all --out-dir data
+```
+
+### 3. Reproducing Paper Experiments
 
 ```bash
 # 8k-trained Split-Horizon retrieval & 128k–512k zero-calibration extrapolation (Table 2 & 3)

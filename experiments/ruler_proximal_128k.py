@@ -115,10 +115,13 @@ def main():
     ap.add_argument("--ckpts", nargs="+", required=True)
     ap.add_argument("--modes", nargs="+", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--data-dir", default="data/fw30m_l2")
+    ap.add_argument("--words", default="experiments/ruler_words.json")
+    ap.add_argument("--tokenizer", default="data/llama2_tokenizer.model")
     args = ap.parse_args()
 
-    va = np.memmap("/root/autodl-tmp/fw30m_l2/val_l2.bin", dtype=np.uint16, mode="r")
-    gen = Llama2RulerGenerator(va, "/root/FreqDomainLab/ruler_words.json", "/root/FreqDomainLab/llama2_tokenizer.model")
+    va = np.memmap(os.path.join(args.data_dir, "val_l2.bin"), dtype=np.uint16, mode="r")
+    gen = Llama2RulerGenerator(va, args.words, args.tokenizer)
     T = 131072
     results = {}
     for ckpt, mode in zip(args.ckpts, args.modes):

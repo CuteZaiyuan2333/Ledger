@@ -395,19 +395,22 @@ def main():
     ap.add_argument("--mode", required=True, choices=["crope_logn", "rope_logn", "rope_base"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--data-dir", default="data/fw30m_l2")
+    ap.add_argument("--words", default="experiments/ruler_words.json")
+    ap.add_argument("--tokenizer", default="data/llama2_tokenizer.model")
     args = ap.parse_args()
 
     torch.backends.cuda.matmul.allow_tf32 = True
-    tr = np.memmap("/root/autodl-tmp/fw30m_l2/train_l2.bin", dtype=np.uint16, mode="r")
-    va = np.memmap("/root/autodl-tmp/fw30m_l2/val_l2.bin", dtype=np.uint16, mode="r")
+    tr = np.memmap(os.path.join(args.data_dir, "train_l2.bin"), dtype=np.uint16, mode="r")
+    va = np.memmap(os.path.join(args.data_dir, "val_l2.bin"), dtype=np.uint16, mode="r")
 
     if args.task == "lm_scale":
         run_lm_scale(args.mode, tr, va, args.out)
         return
 
     torch.manual_seed(args.seed); np.random.seed(args.seed); rng = np.random.default_rng(args.seed)
-    gen_tr = Llama2RulerGenerator(tr, "/root/FreqDomainLab/ruler_words.json", "/root/FreqDomainLab/llama2_tokenizer.model")
-    gen_va = Llama2RulerGenerator(va, "/root/FreqDomainLab/ruler_words.json", "/root/FreqDomainLab/llama2_tokenizer.model")
+    gen_tr = Llama2RulerGenerator(tr, args.words, args.tokenizer)
+    gen_va = Llama2RulerGenerator(va, args.words, args.tokenizer)
 
     m = UnifiedLedgerModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408,
                            W=512, mode=args.mode, tie=False, rope_base=100000.0).cuda()

@@ -259,12 +259,14 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--init", type=str, default="")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--words", default="experiments/ruler_words.json")
+    ap.add_argument("--tokenizer", default="data/llama2_tokenizer.model")
     args = ap.parse_args()
 
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.manual_seed(args.seed); np.random.seed(args.seed)
     rng = random.Random(args.seed); np_rng = np.random.default_rng(args.seed)
-    gen = AggGenerator("/root/FreqDomainLab/ruler_words.json", "/root/FreqDomainLab/llama2_tokenizer.model")
+    gen = AggGenerator(args.words, args.tokenizer)
 
     if args.mode == "full_attn":
         m = FullAttnModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408, rope_base=100000.0).cuda()
