@@ -1,21 +1,24 @@
-import unittest
+import os, sys, unittest
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import torch
+
+from pte import _accel
 import torch.nn.functional as F
 
 from pte.full_kl import full_kl, full_kl_ce
 
 
-@unittest.skipUnless(torch.cuda.is_available(), 'CUDA required')
+@unittest.skipUnless(_accel.backend() != 'cpu', 'accelerator required')
 class JointLossTests(unittest.TestCase):
     def check_reference(self, temperature, answers, valid, train_head=False):
         torch.manual_seed(19)
-        h = torch.randn(19, 64, device='cuda', dtype=torch.bfloat16, requires_grad=True)
-        w = (torch.randn(151936, 64, device='cuda', dtype=torch.bfloat16) * .04).requires_grad_(train_head)
+        h = torch.randn(19, 64, device=_accel.DEV, dtype=torch.bfloat16, requires_grad=True)
+        w = (torch.randn(151936, 64, device=_accel.DEV, dtype=torch.bfloat16) * .04).requires_grad_(train_head)
         t = (h.detach().float() + .25 * torch.randn_like(h.float())).bfloat16()
-        y = torch.randint(0, len(w), (19,), device='cuda')
-        v = torch.tensor(valid, device='cuda', dtype=torch.bool)
-        a = torch.tensor(answers, device='cuda', dtype=torch.bool) & v
+        y = torch.randint(0, len(w), (19,), device=_accel.DEV)
+        v = torch.tensor(valid, device=_accel.DEV, dtype=torch.bool)
+        a = torch.tensor(answers, device=_accel.DEV, dtype=torch.bool) & v
         zs, zt = F.linear(h.float(), w.float()), F.linear(t.float(), w.detach().float())
         ls, lt = F.log_softmax(zs / temperature, -1), F.log_softmax(zt / temperature, -1)
         kl = (F.kl_div(ls, lt, log_target=True, reduction='none').sum(-1) * v).sum() / v.sum().clamp_min(1) * temperature**2
@@ -51,12 +54,12 @@ class JointLossTests(unittest.TestCase):
 
     def test_ce_gradient_changes_answers_only(self):
         torch.manual_seed(4)
-        h = torch.randn(13, 64, device='cuda', dtype=torch.bfloat16, requires_grad=True)
-        w = torch.randn(1024, 64, device='cuda', dtype=torch.bfloat16) * .03
+        h = torch.randn(13, 64, device=_accel.DEV, dtype=torch.bfloat16, requires_grad=True)
+        w = torch.randn(1024, 64, device=_accel.DEV, dtype=torch.bfloat16) * .03
         t = torch.randn_like(h)
-        v = torch.arange(13, device='cuda') < 11
-        a = (torch.arange(13, device='cuda') >= 7) & v
-        y = torch.zeros(13, device='cuda', dtype=torch.long)
+        v = torch.arange(13, device=_accel.DEV) < 11
+        a = (torch.arange(13, device=_accel.DEV) >= 7) & v
+        y = torch.zeros(13, device=_accel.DEV, dtype=torch.long)
         base = full_kl(h, w, t, w, mask=v, chunk_size=8)
         gb = torch.autograd.grad(base, h)[0]
         joint, _ = full_kl_ce(h, w, t, w, y, valid_mask=v, answer_mask=a, chunk_size=8)

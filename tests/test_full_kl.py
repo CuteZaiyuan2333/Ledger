@@ -1,6 +1,9 @@
-import unittest
+import os, sys, unittest
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import torch
+
+from pte import _accel
 import torch.nn.functional as F
 
 from pte.full_kl import IndependentQKVLoRA, full_kl, shared_frozen_teacher, export_adapter, compact_independent_qkv
@@ -48,14 +51,14 @@ class AdapterTests(unittest.TestCase):
         torch.testing.assert_close(m.layers[0].qkv(x),fresh.layers[0].qkv(x),rtol=1e-6,atol=1e-6)
 
 
-@unittest.skipUnless(torch.cuda.is_available(),'CUDA required')
+@unittest.skipUnless(_accel.backend() != 'cpu','accelerator required')
 class KLTests(unittest.TestCase):
     def test_full_vocabulary_mask_and_near_matching_distributions(self):
         torch.manual_seed(4)
-        h=torch.randn(33,64,device='cuda',dtype=torch.bfloat16,requires_grad=True)
-        w=(torch.randn(151936,64,device='cuda',dtype=torch.bfloat16)*.03).requires_grad_(True)
+        h=torch.randn(33,64,device=_accel.DEV,dtype=torch.bfloat16,requires_grad=True)
+        w=(torch.randn(151936,64,device=_accel.DEV,dtype=torch.bfloat16)*.03).requires_grad_(True)
         t=(h.detach().float()+.01*torch.randn_like(h.float())).bfloat16()
-        mask=(torch.arange(33,device='cuda')%3!=0).float()
+        mask=(torch.arange(33,device=_accel.DEV)%3!=0).float()
         ls=F.log_softmax(F.linear(h.float(),w.float()),-1)
         lt=F.log_softmax(F.linear(t.float(),w.detach().float()),-1)
         ref=(F.kl_div(ls,lt,reduction='none',log_target=True).sum(-1)*mask).sum()/mask.sum()

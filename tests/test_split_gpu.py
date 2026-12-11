@@ -7,11 +7,13 @@
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import torch
+
+from pte import _accel
 from pte import kernel
 from pte.visibility import expiry
 
 torch.manual_seed(0)
-dev = "cuda"
+dev = _accel.DEV
 H, Hkv, D = 16, 8, 128
 for rule, qlo, n, G in (("pte", 3001, 300, 4), ("full", 3001, 300, 4), ("pte", 777, 129, 3), ("pte", 9000, 64, 6)):
     L = qlo + n

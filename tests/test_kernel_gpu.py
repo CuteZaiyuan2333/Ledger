@@ -9,10 +9,12 @@
 import os, sys, random
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import torch, torch.nn.functional as F
+
+from pte import _accel
 from pte import kernel
 from pte.visibility import expiry, dense_reference
 
-dev = "cuda"
+dev = _accel.DEV
 
 
 def dense_attn(q, k, v, scale, vis):

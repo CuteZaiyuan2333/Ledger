@@ -6,20 +6,32 @@
 import argparse, json, os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import numpy as np, torch, torch.nn.functional as F
+from pte import _accel
 from pte.model import load_checkpoint, apply_lora, mark_only_lora_trainable
 from pte.decode import Decoder
 from pte.train import branch_logps
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--ckpt", default="/home/lyy2/qwen3_0.6b_native.pt")
-ap.add_argument("--tokens", default="/home/lyy2/pte_bench_20260914/tokens_262144.json")
-ap.add_argument("--tokenizer", default="/home/lyy2/qwen3_8b")
+ap.add_argument("--ckpt", default="", help="缺省时用随机小模型;跳过需要真实检查点/分词器的 sft、grpo")
+ap.add_argument("--tokens", default="")
+ap.add_argument("--tokenizer", default="")
 a = ap.parse_args()
-dev = "cuda"; PY = sys.executable; ROOT = os.path.join(os.path.dirname(__file__), "..")
-pool = json.load(open(a.tokens))
+dev = _accel.DEV; PY = sys.executable; ROOT = os.path.join(os.path.dirname(__file__), "..")
+HAVE_CKPT = bool(a.ckpt and os.path.exists(a.ckpt))
+if HAVE_CKPT:
+    pool = json.load(open(a.tokens))
+else:
+    from pte.model import PTEConfig, PTEModel
+    torch.manual_seed(0)
+    cfg = PTEConfig(vocab_size=512, d_model=256, n_layers=2, n_heads=4, n_kv_heads=2, head_dim=64,
+                    d_ff=512, window=32, hidden_only=True)
+    m = PTEModel(cfg).to(dev, torch.bfloat16).eval()
+    pool = torch.randint(0, cfg.vocab_size, (60000,), generator=torch.Generator().manual_seed(0)).tolist()
+    print("未提供检查点,使用随机小模型(%s)" % _accel.describe())
 
 # ---- 1. 分支前向 vs 整行前向
-m, cfg = load_checkpoint(a.ckpt, dev, torch.bfloat16, hidden_only=True); m.eval()
+if HAVE_CKPT:
+    m, cfg = load_checkpoint(a.ckpt, dev, torch.bfloat16, hidden_only=True); m.eval()
 prompt = pool[:777]; br = [pool[777:777 + 40], pool[777:777 + 25], pool[3000:3000 + 40]]
 with torch.no_grad():
     h_last, kvs = m.prefix_forward(torch.tensor([prompt], device=dev))
@@ -67,7 +79,7 @@ gnorm = sum(float(p.grad.float().norm()) for p in m.parameters() if p.requires_g
 nz = sum(1 for p in m.parameters() if p.requires_grad and p.grad is not None and float(p.grad.abs().sum()) > 0)
 print("LoRA 梯度:范数和 %.3g  非零张量 %d" % (gnorm, nz))
 assert gnorm > 0 and nz > 0 and torch.isfinite(torch.tensor(gnorm))
-del m; torch.cuda.empty_cache()
+del m; _accel.empty_cache()
 
 # ---- 4. 三种模式冒烟(合成数据)
 tmp = tempfile.mkdtemp(prefix="pte_smoke_")
@@ -89,6 +101,11 @@ out = run(["pretrain", "--data", d, "--out", os.path.join(tmp, "pt"), "--seq_len
            "--steps", "4", "--log_every", "1", "--warmup", "1", "--doc_isolate", "1",
            "--arch", "vocab_size=512,d_model=128,n_layers=2,n_heads=4,n_kv_heads=2,head_dim=32,d_ff=256,window=8"])
 assert os.path.exists(os.path.join(tmp, "pt", "final.pt"))
+# sft/grpo:需要真实检查点与分词器;无外部数据时只跑 pretrain
+if not HAVE_CKPT:
+    print("跳过 sft/grpo(未提供 --ckpt);pretrain 已通过")
+    print("TRAIN_SMOKE_OK")
+    raise SystemExit(0)
 # sft:0.6B + LoRA,PG-19 词元合成 3 组
 gp = os.path.join(tmp, "groups.jsonl")
 with open(gp, "w") as f:

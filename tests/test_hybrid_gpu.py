@@ -9,21 +9,45 @@
 import argparse, json, os, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import torch, torch.nn.functional as F
+
+from pte import _accel
 from pte.model import load_checkpoint, apply_lora, mark_only_lora_trainable, LORA_TARGETS_ALL
 from pte.decode import Decoder
 from pte.train import branch_logps, parse_rules
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--ckpt", default="/home/lyy2/qwen3_0.6b_native.pt")
-ap.add_argument("--tokens", default="/home/lyy2/pte_bench_20260914/tokens_262144.json")
-ap.add_argument("--rules", default="pte*27,full*1")
+ap.add_argument("--ckpt", default="", help="缺省时用随机小模型(无外部数据也能跑)")
+ap.add_argument("--tokens", default="")
+ap.add_argument("--rules", default=None)
 a = ap.parse_args()
-dev = "cuda"
-pool = json.load(open(a.tokens))
-rules = parse_rules(a.rules)
+dev = _accel.DEV
+HAVE_CKPT = bool(a.ckpt and os.path.exists(a.ckpt))
+rules = parse_rules(a.rules or ("pte*27,full*1" if HAVE_CKPT else "pte*3,full*1"))
 
-m, cfg = load_checkpoint(a.ckpt, dev, torch.bfloat16, hidden_only=True, layer_rules=rules); m.eval()
-P = 3000                                                              # 远大于 W,PTE 层确有过期,全注意力层确实多看
+if HAVE_CKPT:
+    pool = json.load(open(a.tokens))
+    m, cfg = load_checkpoint(a.ckpt, dev, torch.bfloat16, hidden_only=True, layer_rules=rules); m.eval()
+    P = 3000                                                          # 远大于 W,PTE 层确有过期,全注意力层确实多看
+    NBR, BRN, LORA_R, P4 = 8, 300, 256, 6000
+else:
+    from pte.model import PTEConfig, PTEModel
+    torch.manual_seed(0)
+    cfg = PTEConfig(vocab_size=512, d_model=256, n_layers=4, n_heads=4, n_kv_heads=2, head_dim=64,
+                    d_ff=512, window=64, hidden_only=True, layer_rules=rules)
+    m = PTEModel(cfg).to(dev, torch.bfloat16).eval()
+    pool = torch.randint(0, cfg.vocab_size, (30000,), generator=torch.Generator().manual_seed(0)).tolist()
+    P = 1000
+    NBR, BRN, LORA_R, P4 = 4, 120, 64, 1500
+    print("未提供检查点,使用随机小模型(%s),提示长度 %d" % (_accel.describe(), P))
+
+
+def _new_model(rules_):
+    if HAVE_CKPT:
+        mm, _ = load_checkpoint(a.ckpt, dev, torch.bfloat16, hidden_only=True, layer_rules=rules_)
+        return mm
+    c = PTEConfig(**{**cfg.__dict__, "layer_rules": rules_})
+    torch.manual_seed(0)
+    return PTEModel(c).to(dev, torch.bfloat16)
 prompt = pool[:P]; br = [pool[P:P + 40], pool[P:P + 25], pool[9000:9000 + 40]]
 
 # ---- 1. 分支前向 vs 整行前向
@@ -85,9 +109,9 @@ with torch.no_grad():
 
 # ---- 4. 训练一步耗时:纯 PTE vs 混合(同一份权重,LoRA 全部目标 r256)
 def step_time(rules_):
-    mm, _ = load_checkpoint(a.ckpt, dev, torch.bfloat16, hidden_only=True, layer_rules=rules_)
-    apply_lora(mm, LORA_TARGETS_ALL, 256); mark_only_lora_trainable(mm); mm.train()
-    pr = pool[:6000]; brs = [pool[6000 + 400 * i:6000 + 400 * i + 300] for i in range(8)]
+    mm = _new_model(rules_)
+    apply_lora(mm, LORA_TARGETS_ALL, LORA_R); mark_only_lora_trainable(mm); mm.train()
+    pr = pool[:P4]; brs = [pool[P4 + 400 * i:P4 + 400 * i + BRN] for i in range(NBR)]
     def one():
         tot = None
         for sub, l in branch_logps(mm, pr, brs, dev, row_chunk=4):
@@ -97,12 +121,12 @@ def step_time(rules_):
         mm.zero_grad(set_to_none=True)
     for _ in range(3):
         one()
-    torch.cuda.synchronize(); t0 = time.time()
+    _accel.synchronize(); t0 = time.time()
     for _ in range(10):
         one()
-    torch.cuda.synchronize()
-    del mm; torch.cuda.empty_cache()
+    _accel.synchronize()
+    del mm; _accel.empty_cache()
     return (time.time() - t0) / 10
 tp, th = step_time(None), step_time(rules)
-print("[4] 训练一步(前缀 6000 + 8 分支 × 300):纯 PTE %.1f ms  混合 %.1f ms  比值 %.3f" % (tp * 1e3, th * 1e3, th / tp))
+print("[4] 训练一步(前缀 %d + %d 分支 × %d):纯 PTE %.1f ms  混合 %.1f ms  比值 %.3f" % (P4, NBR, BRN, tp * 1e3, th * 1e3, th / tp))
 print("HYBRID_TEST_PASS")

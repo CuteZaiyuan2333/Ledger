@@ -3,8 +3,12 @@
     python tests/test_decay_gpu.py
 """
 import math
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import torch
+
+from pte import _accel
 import torch.nn.functional as F
 
 from pte import kernel
@@ -16,7 +20,7 @@ def cos_(a, b):
 
 
 def main():
-    torch.manual_seed(0); dev = "cuda"
+    torch.manual_seed(0); dev = _accel.DEV
     B, L, H, hd = 2, 2048, 4, 128
     ids = torch.randint(0, 500, (B, L), device=dev)
     e = expiry(ids, 256)

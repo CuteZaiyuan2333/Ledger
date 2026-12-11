@@ -73,7 +73,7 @@ if "2" in SEC:
     with torch.no_grad():
         print("  %-20s %7.1f ms" % ("旧 EMAModel eager", timeit(lambda: om(b, c0), iters=5)))
         print("  %-20s %7.1f ms" % ("新 PTEModel eager", timeit(lambda: nm(ids, n_types=n_types), iters=5)))
-        if not a.skip_compile:
+        if not a.skip_compile and _accel.compile_available():
             cm = torch.compile(nm)
             t0 = time.time(); cm(ids, n_types=n_types); torch.cuda.synchronize(); print("  (compile %.0fs)" % (time.time() - t0))
             print("  %-20s %7.1f ms" % ("新 PTEModel compile", timeit(lambda: cm(ids, n_types=n_types), iters=5)))

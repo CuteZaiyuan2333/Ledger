@@ -6,10 +6,15 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import importlib.util
 import unittest
 
 import numpy as np
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import torch
+
+from pte import _accel
 import torch.distributed as dist
 
 from pte.train import build_model
@@ -40,7 +45,8 @@ class TrainingStateTests(unittest.TestCase):
                 if p.is_alive():p.terminate();p.join();self.fail('Distributed initialization timed out')
                 self.assertEqual(p.exitcode,0)
 
-    @unittest.skipUnless(torch.cuda.is_available(),'CUDA required')
+    @unittest.skipUnless(_accel.backend() != 'cpu','accelerator required')
+    @unittest.skipUnless(importlib.util.find_spec('liger_kernel'),'liger_kernel 未安装')
     def test_pretrain_liger_checkpoint_resume(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);data=root/'data';data.mkdir()

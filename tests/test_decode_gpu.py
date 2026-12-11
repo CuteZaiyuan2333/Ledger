@@ -2,18 +2,36 @@
 import argparse, json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import torch, torch.nn.functional as F
+
+from pte import _accel
 from pte.model import load_checkpoint
 from pte.decode import Decoder
 from pte.visibility import dense_reference
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--ckpt", default="/home/lyy2/qwen3_0.6b_native.pt")
-ap.add_argument("--tokens", default="/home/lyy2/pte_bench_20260914/tokens_262144.json")
+ap.add_argument("--ckpt", default="", help="缺省时用随机小模型(无外部数据也能跑)")
+ap.add_argument("--tokens", default="", help="词元池 JSON;缺省时生成 Zipf 随机池")
 ap.add_argument("--L0", type=int, default=1500); ap.add_argument("--steps", type=int, default=120)
 a = ap.parse_args()
-dev = "cuda"
-pool = json.load(open(a.tokens))
-m, cfg = load_checkpoint(a.ckpt, dev, torch.bfloat16); m.eval()
+dev = _accel.DEV
+if a.tokens and os.path.exists(a.tokens):
+    pool = json.load(open(a.tokens))
+else:                                                                    # 与默认检查点配套的随机池
+    g = torch.Generator().manual_seed(0)
+    if a.ckpt and os.path.exists(a.ckpt):
+        pool = torch.multinomial(1.0 / torch.arange(1, 32001, dtype=torch.float64) ** 1.1, 32768,
+                                 replacement=True, generator=g).tolist()
+    else:
+        pool = torch.randint(0, 512, (32768,), generator=g).tolist()
+if a.ckpt and os.path.exists(a.ckpt):
+    m, cfg = load_checkpoint(a.ckpt, dev, torch.bfloat16); m.eval()
+else:
+    from pte.model import PTEConfig, PTEModel
+    torch.manual_seed(0)
+    cfg = PTEConfig(vocab_size=512, d_model=256, n_layers=2, n_heads=4, n_kv_heads=2, head_dim=128,
+                    d_ff=512, window=64)
+    m = PTEModel(cfg).to(dev, torch.bfloat16).eval()
+    print("未提供检查点,使用随机小模型(%s)" % _accel.describe())
 rows = [pool[:a.L0], pool[5000:5000 + a.L0 - 200], pool[9000:9000 + 600]]      # 三行不同长度(含 t<W 的短行)
 EXTRA = 60                                                                     # 续批阶段再走的步数
 B = len(rows); Ltot = [len(r) + a.steps + EXTRA for r in rows]
@@ -85,8 +103,8 @@ def _time(d, off):
     ms = []
     for s2 in range(64):
         toks = [full[b][min(len(rows[b]) + off + s2, len(full[b]) - 1)] for b in range(B)]
-        e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        e0.record(); d.step(toks); e1.record(); torch.cuda.synchronize(); ms.append(e0.elapsed_time(e1))
+        e0, e1 = _accel.Event(enable_timing=True), _accel.Event(enable_timing=True)
+        e0.record(); d.step(toks); e1.record(); _accel.synchronize(); ms.append(e0.elapsed_time(e1))
     return _st.median(ms[8:])
 full = [pool[:Ltot[0] + 128], pool[5000:5000 + Ltot[1] + 128], pool[9000:9000 + Ltot[2] + 128]]
 dec2 = Decoder(m, B, Decoder.capacity(full, cfg.window, 128)); dec2.prefill(rows)
