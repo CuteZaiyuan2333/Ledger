@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+import os
+
 import torch
 import triton
 import triton.language as tl
@@ -26,23 +28,49 @@ BM = 64          # 查询块 / 键块基本单位(索引表、dq、dkdv 的块�
 _LOG2E = 1.4426950408889634  # 三个核统一在 log2 域算 softmax:qs = bf16(q·scale·log2e),p = exp2(s − lse·log2e);LSE 仍是自然对数
 LOG2E = tl.constexpr(_LOG2E)  # 核内用的常量(Triton 只允许 constexpr 全局量)
 SEG = 2048       # dkdv 排序段长上限(L < 32768 时用 1024;须整除序列长,否则逐次减半直至整除;最终仍不整除则不排序)
+
+# 所有块参数可用环境变量覆盖(扫参用):PTE_FWD_BM/BN/WARPS/STAGES、PTE_DQ_BM/BN/WARPS/STAGES、
+# PTE_DKDV_BM/BQ/WARPS/STAGES。XPU 默认值来自 Arc B580 实测(2026-12,L=8192,H=8,Hkv=2):
+#   前向 (256,32,8,2) 20.6 ms(默认 128,64,4,3 为 40.7);dq (64,32,8,2) 6.8 ms(64,64 为 37.4);
+#   dkdv 键块 128、查询 tile 16、8 warp、3 段 67 ms(64,64,4,2 为 252)。窄 N tile 让 DPAS 满载,
+#   宽 M 方向用满寄存器;键块 64 时旧默认在 Xe2 上慢 3–5 倍。
+_XPU = (not torch.cuda.is_available()) and hasattr(torch, "xpu") and torch.xpu.is_available()
+
+
+def _env_int(name: str, default: int) -> int:
+    v = os.environ.get(name)
+    if v in (None, ""):
+        return default
+    try:
+        return int(v)
+    except ValueError:
+        raise SystemExit("%s 需要整数,收到 %r" % (name, v))
+
+
 # A100 扫参结果(2026-09-27,tests/sweep_attn.py,L=32768/131072):前向 128×64 tile、4 warp、3 段流水最快
 # (131k:127.6→87.6 ms);dq 64×64、4 warp、3 段(109.0→91.3 ms);dkdv 64 块、2 段、排序段 2048(162.4→155.0 ms)。
 # 前向与 dq 的查询块不同,索引表各建一份。
-FWD_BM, FWD_BN, FWD_WARPS, FWD_STAGES = 128, 64, 4, 3     # Triton 前向;有 CUDA 核时 FWD_BM 由 fwd_block() 改为 256
-DQ_BN, DQ_WARPS, DQ_STAGES = 64, 4, 3
-DKDV_WARPS, DKDV_STAGES = 4, 2
+FWD_BM = _env_int("PTE_FWD_BM", 256 if _XPU else 128)
+FWD_BN = _env_int("PTE_FWD_BN", 32 if _XPU else 64)
+FWD_WARPS = _env_int("PTE_FWD_WARPS", 8 if _XPU else 4)
+FWD_STAGES = _env_int("PTE_FWD_STAGES", 2 if _XPU else 3)
+DQ_BN = _env_int("PTE_DQ_BN", 32 if _XPU else 64)
+DQ_WARPS = _env_int("PTE_DQ_WARPS", 8 if _XPU else 4)
+DQ_STAGES = _env_int("PTE_DQ_STAGES", 2 if _XPU else 3)
+DKDV_WARPS = _env_int("PTE_DKDV_WARPS", 8 if _XPU else 4)
+DKDV_STAGES = _env_int("PTE_DKDV_STAGES", 3 if _XPU else 2)
 CUDA_FWD = True     # 前向优先用 CUDA 核(pte/csrc/attn_fwd.cu,sm_80、hd=128);不可用时退回 Triton
 CUDA_FWD_WARPS = 8  # CUDA 前向的 warp 数:(FWD_BM, warps) ∈ kernel_cuda.VARIANTS;A100 实测 (256, 8) 最快
 _fwd_resolved = False
 
 
 CUDA_DQ = False     # CUDA dq(BM=128、8 warp)数值正确但比 Triton 慢(0.85×,每 warp 16 行、三段 mma 受共享内存带宽限制),默认关
-DQ_BM = BM          # dq 查询块:CUDA 核可用时 128,否则 Triton 的 64(索引表按此建)
+DQ_BM = _env_int("PTE_DQ_BM", 64)          # dq 查询块
 CUDA_DKDV = False   # CUDA dk/dv(FA2 式换布局:键块 128、查询 tile 64、8 warp,P/dS 经共享内存)与 Triton 持平(32k 0.99×,
                     # 131k 0.83×:128 键块的可见区间并集更宽),默认仍用 Triton;tests/test_cuda_dkdv.py 保持对拍
 CUDA_FUSE_DQ = False  # CUDA dk/dv 核内以 fp32 原子加累加 dq(反向 5 个 GEMM):与 Triton dq+dkdv 持平(1.00×),且求和顺序不确定
-DKDV_BM = BM        # dk/dv 键块:CUDA 核可用时 128,否则 Triton 的 64(排列表按此建)
+DKDV_BM = _env_int("PTE_DKDV_BM", 128 if _XPU else 64)   # dk/dv 键块(排列表按此建)
+DKDV_BQ = _env_int("PTE_DKDV_BQ", 16 if _XPU else 64)    # dk/dv 内层扫描的查询 tile
 
 
 def fwd_block(cuda: bool = True) -> int:
@@ -371,7 +399,7 @@ def _launch_fwd(q, k, v, scale, idx, ne, cnt, qlo, fbm: int = 0, slope=None, kb=
     NB = (L + fbm - 1) // fbm; Q0 = qlo // fbm
     o = torch.empty_like(q); lse = torch.empty((BH, LQ), device=q.device, dtype=torch.float32)
     decay = slope is not None and slope.numel() > 0
-    if fbm == 256:
+    if fbm == 256 and kernel_cuda.load() is not None:                     # 256 块只有 sm_80 的 CUDA 核;XPU 走 Triton
         assert not decay and not split, "指数衰减与分段形态只在 Triton 核里实现:建索引时用 cuda=False"
         assert D == 128 and q.stride(3) == 1 and k.stride(3) == 1
         kernel_cuda.fwd(q, k, v, idx, ne, cnt, o, lse, H, L, qlo, Q0, REP, scale, fbm, NB - Q0, CUDA_FWD_WARPS)
@@ -394,7 +422,9 @@ def _launch_bwd(q, k, v, o, lse, do, scale, idx, ne, cnt, nocc_x, kidx, kqlo, kq
     split = kb is not None
     B, LQ, H, D = q.shape; L = qlo + kb.shape[1] if split else k.shape[1]; Hkv = k.shape[2]; REP = H // Hkv; BH = B * H
     assert not split or (dbm == BM and kbm == BM and k.stride(3) == 1 and kb.stride(3) == 1), "分段形态只在 Triton 核里实现:建索引时用 cuda=False"
-    NB = (L + BM - 1) // BM; Q0 = qlo // BM
+    BQk = DKDV_BQ
+    Q0k = qlo // BQk
+    NBq = (L + dbm - 1) // dbm; Q0q = qlo // dbm          # dq 按 dbm 分块
     do = do.contiguous()
     decay = slope is not None and slope.numel() > 0
     assert not decay or (dbm == BM and kbm == BM), "指数衰减只在 Triton 核里实现:建索引时用 cuda=False"
@@ -410,29 +440,29 @@ def _launch_bwd(q, k, v, o, lse, do, scale, idx, ne, cnt, nocc_x, kidx, kqlo, kq
     sk = list(_st4(k))
     if split:
         sk[0] = 0
-    if kbm == 128 and CUDA_FUSE_DQ:                                        # CUDA dk/dv + 融合 dq(原子加)
+    cuda_ok = kernel_cuda.load() is not None                              # XPU 上恒为 False,块大小不触发 CUDA 路径
+    if kbm == 128 and cuda_ok and CUDA_FUSE_DQ:                                        # CUDA dk/dv + 融合 dq(原子加)
         dqacc = torch.zeros((B, LQ, H, D), device=q.device, dtype=torch.float32)
         kernel_cuda.dkdv(qs, k, v, do, nocc_x, kidx, kqlo, kqhi, lse, delta, dk, dv, H, L, qlo, qlo // 64, REP, dqacc)
         return (dqacc * scale).to(q.dtype), dk, dv
     dq = torch.empty_like(q)
-    if dbm == 128:                                                         # CUDA dq
-        NBq = (L + dbm - 1) // dbm; Q0q = qlo // dbm
+    if dbm == 128 and cuda_ok:                                             # CUDA dq
         kernel_cuda.dq(q, k, v, do, idx, ne, cnt, lse, delta, dq, H, L, qlo, Q0q, REP, scale, dbm, NBq - Q0q)
     else:
-        _dq[(NB - Q0, BH)](q, k, v, do, idx, ne, cnt, lse, delta, dq, slope if decay else lse,
-                           kb_, vb_, *_st4(kb_), qlo if split else 0,
-                           *_st4(q), *sk, *_st4(do), idx.stride(0), idx.stride(1),
-                           cnt.stride(0), cnt.stride(1), H, L, qlo, Q0, scale, BM, DQ_BN, D, REP, DECAY=decay, SPLIT=split,
-                           num_warps=DQ_WARPS, num_stages=DQ_STAGES)
-    if kbm == 128:                                                         # CUDA dk/dv
+        _dq[(NBq - Q0q, BH)](q, k, v, do, idx, ne, cnt, lse, delta, dq, slope if decay else lse,
+                             kb_, vb_, *_st4(kb_), qlo if split else 0,
+                             *_st4(q), *sk, *_st4(do), idx.stride(0), idx.stride(1),
+                             cnt.stride(0), cnt.stride(1), H, L, qlo, Q0q, scale, dbm, DQ_BN, D, REP, DECAY=decay, SPLIT=split,
+                             num_warps=DQ_WARPS, num_stages=DQ_STAGES)
+    if kbm == 128 and cuda_ok:                                             # CUDA dk/dv
         kernel_cuda.dkdv(qs, k, v, do, nocc_x, kidx, kqlo, kqhi, lse, delta, dk, dv, H, L, qlo, qlo // 64, REP)
     else:
-        NBK = kidx.shape[1] // BM
+        NBK = kidx.shape[1] // kbm
         _dkdv[(NBK, B * Hkv)](qs, k, v, do, nocc_x, kidx, kqlo, kqhi, lse, delta, dk, dv, slope if decay else lse,
                               kb_, vb_, *_st4(kb_), qlo if split else 0, dkb, dvb,
                               *_st4(qs), *sk, *_st4(do), *_st4(dk),
                               kidx.stride(0), kidx.stride(1), kqhi.stride(0), kqhi.stride(1),
-                              H, L, qlo, Q0, BM, BM, D, REP, DECAY=decay, SPLIT=split,
+                              H, L, qlo, Q0k, kbm, BQk, D, REP, DECAY=decay, SPLIT=split,
                               num_warps=DKDV_WARPS, num_stages=DKDV_STAGES)
     if split:
         return (dq, dk.sum(0, keepdim=True), dv.sum(0, keepdim=True), dkb, dvb)   # bf16 求和在 fp32 里累加

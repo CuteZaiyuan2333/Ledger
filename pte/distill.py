@@ -19,6 +19,7 @@ import torch
 import torch.distributed as dist
 from torch.nn.attention import sdpa_kernel, SDPBackend
 
+from . import _accel
 from .data.stream import PackedStream
 from .data.replay import ReplayStream, position_weights
 from .data.finite import single_pass_plan
@@ -62,9 +63,9 @@ def main():
         ap.error('Lengths, batches, accumulation, steps, chunks and intervals must be positive')
     if not 0<=a.answer_mix<1:ap.error('answer-mix must be in [0,1)')
     if a.ce_weight<0 or (a.ce_weight and a.answer_mix):ap.error('CE requires nonnegative weight and answer-mix=0')
-    rank,world,local=dist_init();device=torch.device('cuda',local)
+    rank,world,local=dist_init();device=torch.device(_accel.device(local))
     torch.set_num_threads(4);torch.manual_seed(a.seed)
-    torch.backends.cuda.matmul.allow_tf32=False
+    if torch.cuda.is_available():torch.backends.cuda.matmul.allow_tf32=False
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     saved=torch.load(a.resume,map_location='cpu',weights_only=False) if a.resume else None
     if saved and saved['world']!=world:
@@ -109,14 +110,16 @@ def main():
         for stream,state in zip(streams,local_state['streams']):stream.load_state(state)
         rng.setstate(local_state['rng'])
         torch.set_rng_state(local_state['torch_rng'])
-        torch.cuda.set_rng_state(local_state['cuda_rng'],device)
+        _accel.set_rng_state(local_state.get('accel_rng',local_state['cuda_rng']),device)
         start_step=saved['step'];saved_counts=saved.get('token_counts');del saved
         if schedule is not None:
             for i,stream in enumerate(streams):
                 if stream.ptr!=schedule[:start_step*a.accum].count(i)*a.batch:
                     raise ValueError('Resume single-pass cursor does not match completed optimizer steps')
-    sf=torch.compile(model) if a.compile else model
-    tf=torch.compile(teacher) if a.compile else teacher
+    do_compile=a.compile and _accel.compile_available()
+    if a.compile and not do_compile and rank==0:print('[warn] 当前 Python 不支持 torch.compile,改走 eager')
+    sf=torch.compile(model) if do_compile else model
+    tf=torch.compile(teacher) if do_compile else teacher
     tokens_per_step=a.seq_len*a.batch*a.accum*world
     if rank==0:
         (out/'config.json').write_text(json.dumps(dict(args=vars(a),corpora=specs,world=world,
@@ -130,7 +133,7 @@ def main():
         global_counts=counts.clone()
         if world>1:dist.all_reduce(global_counts)
         local_state=dict(streams=[s.state() for s in streams],rng=rng.getstate(),
-                         torch_rng=torch.get_rng_state(),cuda_rng=torch.cuda.get_rng_state(device))
+                         torch_rng=torch.get_rng_state(),accel_rng=_accel.rng_state(device))
         states=[None]*world if rank==0 else None
         if world>1:dist.gather_object(local_state,states,dst=0)
         else:states=[local_state]
@@ -186,14 +189,14 @@ def main():
         if not math.isfinite(gn):raise FloatingPointError(f'Nonfinite gradient at step {step+1}')
         interval_tokens+=tokens_per_step
         if (step+1)%a.log_every==0 or step==start_step:
-            torch.cuda.synchronize();now=time.monotonic()
+            _accel.synchronize();now=time.monotonic()
             global_counts=counts.clone();global_losses=interval_by_corpus.clone()
             if world>1:dist.all_reduce(global_counts);dist.all_reduce(global_losses)
             if rank==0:
                 record=dict(step=step+1,tokens=(step+1)*tokens_per_step,loss=float(loss_sum),
                             kl=float(components[0]),ce=float(components[1]),ce_weight=a.ce_weight,lr=lr,
                             grad_norm=gn,tokens_per_s=interval_tokens/(now-interval_begin),
-                            peak_gib=torch.cuda.max_memory_allocated()/2**30,elapsed_s=now-begin,
+                            peak_gib=_accel.max_memory_allocated()/2**30,elapsed_s=now-begin,
                             valid_tokens=int(global_counts[:,0].sum()),answer_tokens=int(global_counts[:,1].sum()),
                             by_corpus={specs[i].get('name',str(i)):dict(valid_tokens=int(c[0]),answer_tokens=int(c[1]),
                                 input_positions=int(c[2]),microbatches=int(c[3]),

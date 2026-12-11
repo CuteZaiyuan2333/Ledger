@@ -615,6 +615,9 @@ def patch() -> None:
     global _PATCHED
     if _PATCHED:
         return
+    if not torch.cuda.is_available():
+        raise RuntimeError("PTE 的 vLLM 接入依赖 vllm_flash_attn(CUDA);Intel XPU 暂不支持。"
+                           "XPU 上请直接用 pte.decode.Decoder 或 pte.serve.arena。")
     _PATCHED = True
 
     from vllm.v1.attention.backends.flash_attn import FlashAttentionImpl

@@ -17,6 +17,7 @@ import time
 
 import torch
 
+from .. import _accel
 from ..decode import Decoder
 from ..model import load_checkpoint, load_lora_state_dict, merge_lora_
 from .judge import hit2
@@ -133,7 +134,7 @@ def main():
         ov["layer_rules"] = parse_rules(a.layer_rules)
     if ov.get("attention") == "full":
         raise SystemExit("全注意力臂请用 --window 大于最长提示加生成长度(同一份权重、同一解码器)")
-    m, cfg = load_model(a.ckpt, a.adapter, "cuda", **ov)
+    m, cfg = load_model(a.ckpt, a.adapter, _accel.DEV, **ov)
     print("[评测] %d 题  W=%d win_only=%s sink=%d  适配器 %s" % (len(items), cfg.window, cfg.win_only, cfg.sink, a.adapter or "无"), flush=True)
     res = generate(m, cfg, items, tk, a.gen, a.bs, a.budget, part=a.out + ".part")
     verdict = [hit2(g, t)[0] for g, t, _ in res]

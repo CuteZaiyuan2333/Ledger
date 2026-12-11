@@ -2,7 +2,8 @@
 
 nvcc 独立编译成共享库(cudart 静态链接,不走 torch 的扩展构建,与 torch 自带的 CUDA 运行时版本无关),
 ctypes 调用、在 torch 当前流上启动,可入 CUDA graph;首次使用时编译,产物缓存在 ~/.cache/pte/(按源码哈希)。
-目前只有 sm_80 的前向(head_dim=128);其它情况 load() 返回 None,kernel.py 退回 Triton 核。
+目前只有 sm_80 的前向(head_dim=128);其它情况(含 Intel XPU)load() 返回 None,kernel.py 退回 Triton 核。
+PTE_NO_CUDA_KERNELS=1 可强制走 Triton。
 """
 from __future__ import annotations
 
@@ -53,6 +54,8 @@ def load():
     if _lib is not None or _tried:
         return _lib
     _tried = True
+    if os.environ.get("PTE_NO_CUDA_KERNELS", "0") == "1":
+        return None
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (8, 0):
         return None
     d = os.path.join(os.path.dirname(__file__), "csrc")

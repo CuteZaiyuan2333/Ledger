@@ -6,45 +6,62 @@
     有效对数 U   = Σ_j (e(j)-j+1),即查询 i 读位置 j 的全部 (i,j);稠密因果为 L(L+1)/2。
     有效 FLOPs   前向 4·U·hd·H(QKᵀ 与 PV),反向 10·U·hd·H(FA2 的 5 个矩阵乘:S、dP、dV、dK、dQ)。
     理论耗时     = 有效 FLOPs ÷ 同卡 FA2(稠密因果,同 H/hd/L,SDPA flash 后端)实测的 FLOP 速率。
-    执行对数     tile 级、不计掩码:前向按 FWD_BM 查询块 Σ ceil(cnt/FWD_BN)·FWD_BN·FWD_BM,dq 按 BM 块同理;
-                 dkdv 按键块 Σ (mb_hi-mb_lo+1)·BM²。
+    执行对数     tile 级、不计掩码:前向按 FWD_BM 查询块 Σ ceil(cnt/FWD_BN)·FWD_BN·FWD_BM,dq 按 DQ_BM 块同理;
+                 dkdv 按键块 Σ (mb_hi-mb_lo+1)·DKDV_BQ·DKDV_BM。
     PTE 反向实际做 7 个矩阵乘(dq 3 + dkdv 4),报告时按 14·执行对数·hd·H 折算执行 FLOPs。
-每核耗时来自 torch.profiler 的 CUDA 事件(Triton 核精确名 _fwd/_delta/_dq/_dkdv,CUDA 核子串 fwd_kernel/dq_kernel/dkdv_kernel,FA2 子串 flash*)。
+每核耗时来自 torch.profiler 的设备事件(Triton 核精确名 _fwd/_delta/_dq/_dkdv,CUDA 核子串 fwd_kernel/dq_kernel/dkdv_kernel,FA2 子串 flash*)。
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import statistics
 
 import torch
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
+from .. import _accel
 from .. import kernel as _k
 from ..kernel import BM, DQ_BN, FWD_BN, Index, attention
 from ..visibility import expiry
 
 
+def _null():
+    return contextlib.nullcontext()
+
+
 def kernel_ms(fn, iters: int, names: dict[str, tuple[str, ...]], warm: int = 2) -> dict[str, float]:
-    """跑 fn iters 次,返回各类核的每次 CUDA 毫秒(按名字子串归类,大小写不敏感)。"""
+    """跑 fn iters 次,返回各类核的每次设备毫秒(按名字子串归类,大小写不敏感)。"""
     for _ in range(warm):
         fn()
-    torch.cuda.synchronize()
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
+    _accel.synchronize()
+    with torch.profiler.profile(activities=_accel.profile_activities()) as prof:
         for _ in range(iters):
             fn()
-        torch.cuda.synchronize()
+        _accel.synchronize()
     out = {k: 0.0 for k in names}; out["all"] = 0.0
     for ev in prof.key_averages():
-        t = getattr(ev, "device_time_total", None)
-        if t is None:
-            t = getattr(ev, "cuda_time_total", 0.0)
+        t = _accel.event_time_total(ev)
         key = ev.key.lower()
         out["all"] += t / 1000.0 / iters
         for k, subs in names.items():
             if any((key == s) if s.startswith("_") else (s in key) for s in subs):   # Triton 核精确匹配,其余子串
                 out[k] += t / 1000.0 / iters
     return out
+
+
+def wall_ms(fn, iters: int, warm: int = 2) -> float:
+    """整步墙钟时间(设备事件计),含 Triton 启动与全部小核;取中位。"""
+    for _ in range(warm):
+        fn()
+    _accel.synchronize()
+    ms = []
+    for _ in range(iters):
+        e0, e1 = _accel.Event(enable_timing=True), _accel.Event(enable_timing=True)
+        e0.record(); fn(); e1.record(); _accel.synchronize(); ms.append(e0.elapsed_time(e1))
+    return statistics.median(ms)
 
 
 def measure(ids: torch.Tensor, W: int, H: int, Hkv: int, hd: int, iters: int, fa2: bool = True) -> dict:
@@ -54,10 +71,11 @@ def measure(ids: torch.Tensor, W: int, H: int, Hkv: int, hd: int, iters: int, fa
     useful = int((nocc_x.long() - torch.arange(L, device=dev)[None, :]).sum())            # Σ (e-j+1)
     causal = L * (L + 1) // 2
     exec_q = int(((index.fcnt.long() + FWD_BN - 1) // FWD_BN * FWD_BN * _k.FWD_BM).sum())     # 前向(FWD_BM 块)
-    exec_dq = int(((index.cnt.long() + DQ_BN - 1) // DQ_BN * DQ_BN * BM).sum())              # dq(BM 块)
-    NB = (L + BM - 1) // BM                                                                 # dkdv 的查询 tile 恒为 64
-    mb_lo = (index.qlo.long() // BM).clamp(max=NB); mb_hi = (index.qhi.long() - 1) // BM
-    exec_kv = int(((mb_hi - mb_lo + 1).clamp(min=0) * BM * index.kbm).sum())                # dkdv(键块 kbm)
+    exec_dq = int(((index.cnt.long() + DQ_BN - 1) // DQ_BN * DQ_BN * _k.DQ_BM).sum())        # dq(DQ_BM 块)
+    BQ = _k.DKDV_BQ                                                                          # dkdv 内层查询 tile
+    NQ = (L + BQ - 1) // BQ
+    mb_lo = (index.qlo.long() // BQ).clamp(max=NQ); mb_hi = (index.qhi.long() - 1) // BQ
+    exec_kv = int(((mb_hi - mb_lo + 1).clamp(min=0) * BQ * index.kbm).sum())                 # dkdv(键块 kbm)
     g = torch.Generator(device=dev).manual_seed(0)
     q = torch.randn(B, L, H, hd, device=dev, dtype=torch.bfloat16, generator=g, requires_grad=True)
     k = torch.randn(B, L, Hkv, hd, device=dev, dtype=torch.bfloat16, generator=g, requires_grad=True)
@@ -68,7 +86,8 @@ def measure(ids: torch.Tensor, W: int, H: int, Hkv: int, hd: int, iters: int, fa
     def pte_step():
         o = attention(q, k, v, scale, index); o.backward(do)
     t = kernel_ms(pte_step, iters, dict(fwd=("_fwd", "fwd_kernel"), delta=("_delta",), dq=("_dq", "dq_kernel"), dkdv=("_dkdv", "dkdv_kernel")))
-    t["bwd"] = t["all"] - t["fwd"]                                                          # 反向 = 其余全部(含零填充/缩放等小核)
+    t["step"] = wall_ms(pte_step, iters)
+    t["bwd"] = t["step"] - t["fwd"]                                                         # 反向墙钟 = 整步 − 前向(含 autograd 与小核)
     r = dict(L=L, W=W, H=H, Hkv=Hkv, hd=hd, useful_pairs=useful, causal_pairs=causal,
              useful_frac=useful / causal, exec_pairs_fwd=exec_q, exec_pairs_dq=exec_dq, exec_pairs_dkdv=exec_kv,
              waste_fwd=exec_q / useful, waste_dq=exec_dq / useful, waste_dkdv=exec_kv / useful,
@@ -84,10 +103,12 @@ def measure(ids: torch.Tensor, W: int, H: int, Hkv: int, hd: int, iters: int, fa
         doh = do.transpose(1, 2).contiguous()
 
         def fa2_step():
-            with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            with sdpa_kernel(SDPBackend.FLASH_ATTENTION) if _accel.backend() == "cuda" else _null():
                 o = F.scaled_dot_product_attention(qh, kh, vh, is_causal=True)
             o.backward(doh)
         tf = kernel_ms(fa2_step, iters, dict(fwd=("flash_fwd", "fmha_fwd", "flash_attention_fwd"), bwd=("flash_bwd", "fmha_bwd", "flash_attention_bwd")))
+        tf["step"] = wall_ms(fa2_step, iters)
+        tf["bwd"] = tf["step"] - tf["fwd"]
         rate_f = 4 * causal * hd * H / tf["fwd"] / 1e9; rate_b = 10 * causal * hd * H / tf["bwd"] / 1e9
         th_f = fl_fwd / rate_f / 1e9; th_b = fl_bwd / rate_b / 1e9
         r["fa2_ms"] = dict(fwd=tf["fwd"], bwd=tf["bwd"]); r["fa2_tflops"] = dict(fwd=rate_f, bwd=rate_b)
@@ -106,7 +127,7 @@ def main():
     a = ap.parse_args()
     pool = json.load(open(a.tokens))
     for L in a.L:
-        ids = torch.tensor([pool[:L]], device="cuda")
+        ids = torch.tensor([pool[:L]], device=_accel.DEV)
         r = measure(ids, a.W, a.H, a.Hkv, a.hd, a.iters, fa2=not a.no_fa2)
         print(json.dumps(r, ensure_ascii=False))
         p = r["pte_ms"]

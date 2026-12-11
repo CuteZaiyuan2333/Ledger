@@ -29,6 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import torch
+
+from .. import _accel
 import torch.nn.functional as F
 
 QWEN_DIR = "/home/lyy2/qwen3_8b"
@@ -71,7 +73,7 @@ class Engine:
         self.lock = threading.Lock()
         self.cancel = set()
         self.validation = None
-        self.gen = torch.Generator(device="cuda").manual_seed(20261004)
+        self.gen = torch.Generator(device=_accel.DEV).manual_seed(20261004)
 
     def count(self, messages):
         return len(self.encode(messages))
@@ -87,10 +89,10 @@ class Engine:
             emit(dict(type="error", msg=f"上下文 {len(ids)} + 生成上限 {limit} 超过本模型上限 {self.a.max_ctx}"))
             return
         emit(dict(type="start", prompt_tokens=len(ids)))
-        torch.cuda.synchronize()
+        _accel.synchronize()
         t0 = time.monotonic()
         logits = self._start(ids, limit)
-        torch.cuda.synchronize()
+        _accel.synchronize()
         t1 = time.monotonic()
         cache0 = self._cache()
         toks, text, sent, stop = [], "", 0, "length"
@@ -116,9 +118,9 @@ class Engine:
                 break
             logits = self._next(tok)
             if t_first is None:
-                torch.cuda.synchronize()
-                t_first = time.monotonic()          # 第一步含 CUDA 图捕获,解码速率从第二步起算
-        torch.cuda.synchronize()
+                _accel.synchronize()
+                t_first = time.monotonic()          # 第一步含捕获/首次执行开销,解码速率从第二步起算
+        _accel.synchronize()
         t2 = time.monotonic()
         self.cancel.discard(rid)
         text = self.tk.decode(toks, skip_special_tokens=True)
@@ -135,7 +137,7 @@ class Engine:
         self._release()
 
     def _release(self):
-        torch.cuda.empty_cache()                    # 与同卡其他模型进程共享显存
+        _accel.empty_cache()                    # 与同卡其他模型进程共享显存
 
 
 class QwenEngine(Engine):
@@ -149,7 +151,7 @@ class QwenEngine(Engine):
         kind = a.kind
         # 载入方式逐字取自 round3 评测(eval_after_kl_reference.load_model)与 StreamingLLM 评测(run_stream.main)
         attention = "full" if kind == "stream" else "pte"
-        self.m, self.cfg = load_checkpoint(QWEN_CKPT, "cuda", torch.bfloat16, hidden_only=True, attention=attention,
+        self.m, self.cfg = load_checkpoint(QWEN_CKPT, _accel.DEV, torch.bfloat16, hidden_only=True, attention=attention,
                                            window=512, sink=0, win_only=False, grad_ckpt=False)
         self.lora = 0
         if a.adapter:
@@ -240,7 +242,7 @@ class QwenEngine(Engine):
         kind = self.a.kind
         if kind == "stream":
             p = ids[:2048]
-            ref = F.linear(self.m(torch.tensor([p], device="cuda"), hidden_only=True)[:, -1], self.m.out_weight()).float()
+            ref = F.linear(self.m(torch.tensor([p], device=_accel.DEV), hidden_only=True)[:, -1], self.m.out_weight()).float()
             d = self.BD(self.m, 2304, sink=self.a.sink, shift=True, chunk=256)
             got = d.prefill(p)
             cos = F.cosine_similarity(ref, got).item()
@@ -257,7 +259,7 @@ class QwenEngine(Engine):
                 if s + 1 < n:
                     logits = self._next(tok)
             self._release()
-            x = torch.tensor([ids + toks[:-1]], device="cuda")
+            x = torch.tensor([ids + toks[:-1]], device=_accel.DEV)
             self.cfg.attention = "full" if kind == "full" else "pte"
             self.cfg.window = self.a.window
             h = self.m(x, hidden_only=True)[0, len(ids) - 1:]
@@ -268,7 +270,7 @@ class QwenEngine(Engine):
             rec = dict(test="decoder_vs_forward", prompt_tokens=len(ids), steps=n, kl_max=kl.max().item(),
                        top1_equal=(ref.argmax(-1) == got.argmax(-1)).tolist(),
                        passed=bool(torch.isfinite(kl).all() and kl.max() < .05))
-        torch.cuda.empty_cache()
+        _accel.empty_cache()
         self._record("startup", rec)
         return rec["passed"]
 
@@ -282,7 +284,7 @@ class RwkvEngine(Engine):
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self.tk = AutoTokenizer.from_pretrained(RWKV_DIR, local_files_only=True, trust_remote_code=True)
         self.m, info = AutoModelForCausalLM.from_pretrained(RWKV_DIR, local_files_only=True, trust_remote_code=True,
-                                                            dtype=torch.bfloat16, device_map={"": "cuda:0"},
+                                                            dtype=torch.bfloat16, device_map={"": _accel.DEV},
                                                             output_loading_info=True)
         assert not info.get("missing_keys") and not info.get("unexpected_keys") and not info.get("mismatched_keys"), info
         self.m.eval()
@@ -295,7 +297,7 @@ class RwkvEngine(Engine):
 
     @torch.inference_mode()
     def _start(self, ids, limit):
-        x = torch.tensor([ids], device="cuda")
+        x = torch.tensor([ids], device=_accel.DEV)
         out, chunk = None, 32768                      # 长输入分段预填充,状态接力(与逐段 state= 续写同一路径)
         for s in range(0, x.shape[1], chunk):
             out = self.m(x[:, s:s + chunk], state=None if out is None else out.state, use_cache=True, logits_to_keep=1)
@@ -304,7 +306,7 @@ class RwkvEngine(Engine):
 
     @torch.inference_mode()
     def _next(self, tok):
-        out = self.m(torch.tensor([[tok]], device="cuda"), state=self.state, use_cache=True, logits_to_keep=1)
+        out = self.m(torch.tensor([[tok]], device=_accel.DEV), state=self.state, use_cache=True, logits_to_keep=1)
         self.state = out.state
         return out.logits[0, -1].float()
 
@@ -357,7 +359,7 @@ def serve(engine, a):
         def do_GET(self):
             if self.path == "/info":
                 self._json(200, dict(info, ready=True, busy=engine.lock.locked(), validation=engine.validation,
-                                     mem_gib=round(torch.cuda.memory_allocated() / 2**30, 2)))
+                                     mem_gib=round(_accel.memory_allocated() / 2**30, 2)))
             else:
                 self._json(404, dict(error="not found"))
 
@@ -416,9 +418,10 @@ def main():
     p.add_argument("--max_ctx", type=int, default=131072)
     p.add_argument("--log_dir", default="/home/lyy2/arena/logs")
     a = p.parse_args()
-    assert torch.cuda.device_count() == 1
+    assert _accel.device_count() == 1
     torch.set_num_threads(4)
-    torch.backends.cuda.matmul.allow_tf32 = False
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = False
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)
     t = time.monotonic()
     engine = RwkvEngine(a) if a.kind == "rwkv" else QwenEngine(a)

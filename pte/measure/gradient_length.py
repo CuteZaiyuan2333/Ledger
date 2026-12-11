@@ -14,6 +14,8 @@ import math
 import statistics
 
 import torch
+
+from .. import _accel
 import torch.nn.functional as F
 
 
@@ -28,9 +30,10 @@ def main():
     a = ap.parse_args()
     from transformers import AutoTokenizer
     from ..eval.qa import load_model
-    torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False
     tk = AutoTokenizer.from_pretrained(a.tokenizer)
-    m, cfg = load_model(a.ckpt, a.adapter, "cuda", grad_ckpt=True, window=a.window)
+    m, cfg = load_model(a.ckpt, a.adapter, _accel.DEV, grad_ckpt=True, window=a.window)
     for p in m.parameters():
         p.requires_grad_(False)
     docs = [tk(json.loads(l)["text"], add_special_tokens=False)["input_ids"] for l in open(a.docs, encoding="utf-8")][:a.n]
@@ -49,8 +52,8 @@ def main():
             for di, d in enumerate(docs):
                 assert len(d) >= a.head + a.tail
                 ids = d[:a.head] + fill[:L - a.head - a.tail] + d[-a.tail:]
-                x = torch.tensor([ids], device="cuda")
-                doc_ids = torch.tensor([[0] * a.head + [1] * (L - a.head)], device="cuda") if arm == "blocked" else None
+                x = torch.tensor([ids], device=_accel.DEV)
+                doc_ids = torch.tensor([[0] * a.head + [1] * (L - a.head)], device=_accel.DEV) if arm == "blocked" else None
                 emb = m.embed(x).detach().float().requires_grad_(True)
                 h = m(x, doc_ids=doc_ids, embeds=emb, hidden_only=True)
                 lg = F.linear(h[0, L - a.tail_loss - 1:L - 1], m.out_weight()).float().log_softmax(-1)

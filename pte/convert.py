@@ -203,8 +203,10 @@ def _rms(x, g, eps):
 
 
 @torch.no_grad()
-def ref_logits(st: SafeTensorDir, ids, device="cuda", dtype=torch.bfloat16):
+def ref_logits(st: SafeTensorDir, ids, device=None, dtype=torch.bfloat16):
     """Qwen3 同族的独立纯 torch 因果前向,逐层流式取权重;与 PTEModel 不共享代码。"""
+    from . import _accel
+    device = device or _accel.DEV
     names = _scan(st); c = st.config
     D = int(c["hidden_size"]); Hq = int(c["num_attention_heads"]); Hkv = int(c.get("num_key_value_heads", Hq))
     hd = int(c.get("head_dim") or D // Hq); eps = float(c.get("rms_norm_eps", 1e-6)); T = len(ids)
@@ -254,7 +256,8 @@ def main():
     print("[转换] %d 个张量  层 %d  D %d  Hq/Hkv %d/%d  hd %d  词表 %d  共享输出头 %s"
           % (len(sd), cfg.n_layers, cfg.d_model, cfg.n_heads, cfg.n_kv_heads, cfg.head_dim, cfg.vocab_size, cfg.tie_embeddings))
     if a.check:
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        from . import _accel
+        dev = _accel.DEV
         if a.tokens:
             pool = json.load(open(a.tokens))
             docs = [pool[i * a.L:(i + 1) * a.L] for i in range(a.check)]

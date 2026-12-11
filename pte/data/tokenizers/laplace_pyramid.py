@@ -45,7 +45,10 @@ class LapPyramid:
             可消块效应)。
     """
 
-    def __init__(self, layers, size=128, tau=3.0, device="cuda", dtype=torch.float32):
+    def __init__(self, layers, size=128, tau=3.0, device=None, dtype=torch.float32):
+        if device is None:
+            from ... import _accel
+            device = _accel.DEV
         self.layers, self.size, self.tau = list(layers), size, tau
         self.dev, self.dtype = device, dtype
         self.reps = _halfplane()
@@ -205,7 +208,7 @@ class LapPyramid:
                     if self.cent[c][li] is not None})
 
     @classmethod
-    def load(cls, path, device="cuda"):
+    def load(cls, path, device=None):
         z = np.load(path)
         obj = cls([tuple(r) for r in z["layers"]], size=int(z["size"]), tau=float(z["tau"]), device=device)
         nch = 1 + max(int(k.split("_")[0][1:]) for k in z.files if k.startswith("c"))

@@ -18,6 +18,8 @@ import time
 
 import torch
 
+from .. import _accel
+
 from ..decode import Decoder
 from ..model import load_checkpoint
 from ..visibility import expiry
@@ -36,18 +38,21 @@ def bench_prefill(a):
         ov["attention"] = a.attention
     if a.window:
         ov["window"] = a.window
-    m, cfg = load_checkpoint(a.ckpt, "cuda", torch.bfloat16, **ov); m.eval()
+    m, cfg = load_checkpoint(a.ckpt, _accel.DEV, torch.bfloat16, **ov); m.eval()
     if a.compile:                                                          # 与训练/论文口径一致:整模型 torch.compile(注意力算子不透明)
-        m = torch.compile(m)
-    ids = torch.tensor([json.load(open(a.tokens))[:a.length]], device="cuda")
+        if _accel.compile_available():
+            m = torch.compile(m)
+        else:
+            print('[warn] 当前 Python 不支持 torch.compile,改走 eager')
+    ids = torch.tensor([json.load(open(a.tokens))[:a.length]], device=_accel.DEV)
     n_types = int(torch.unique(ids).numel())
     e = expiry(ids, cfg.window); alive = int((e[0] >= a.length - 1).sum())          # C(L-1) = 末位仍存活的位置数
     for _ in range(a.warmup):
         m(ids, n_types=n_types, return_kv=True)
-    torch.cuda.synchronize(); ms = []
+    _accel.synchronize(); ms = []
     for _ in range(a.repeats):
-        s, t = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        s.record(); out = m(ids, n_types=n_types, return_kv=True); t.record(); torch.cuda.synchronize()
+        s, t = _accel.Event(enable_timing=True), _accel.Event(enable_timing=True)
+        s.record(); out = m(ids, n_types=n_types, return_kv=True); t.record(); _accel.synchronize()
         ms.append(s.elapsed_time(t)); del out
     print(json.dumps(dict(mode="prefill", attention=cfg.attention, window=cfg.window, length=a.length, n_types=n_types, compile=bool(a.compile),
                           alive=alive if cfg.attention == "pte" else a.length, gpu_ms_median=statistics.median(ms), gpu_ms=ms,
@@ -59,7 +64,7 @@ def bench_decode(a):
     ov = dict(hidden_only=True)
     if a.window:
         ov["window"] = a.window
-    m, cfg = load_checkpoint(a.ckpt, "cuda", torch.bfloat16, **ov); m.eval()
+    m, cfg = load_checkpoint(a.ckpt, _accel.DEV, torch.bfloat16, **ov); m.eval()
     pool = json.load(open(a.tokens)); B = a.batch; need = a.length + a.steps * a.repeats
     assert len(pool) >= need, "词元池不够 %d 个" % need
     starts = [(b * 7919) % (len(pool) - need + 1) for b in range(B)]           # 各行取池内不同起点的片段(允许重叠)
@@ -69,14 +74,14 @@ def bench_decode(a):
     dec_cfg = dict((k, (v == "1") if k == "i8bf" else int(v)) for k, v in (kv.split("=") for kv in a.dec_cfg.split(",") if kv)) if a.dec_cfg else None
     dec = Decoder(m, B, cap, max_pos=need + 8, ns=a.ns or None, graph=bool(a.graph), kv_int8=bool(a.kv_int8),
                   persistent=(None if a.persistent < 0 else bool(a.persistent)), w_int8=bool(a.w_int8), dec_cfg=dec_cfg)
-    t0 = time.time(); dec.prefill(prompts); torch.cuda.synchronize(); t_pre = time.time() - t0
+    t0 = time.time(); dec.prefill(prompts); _accel.synchronize(); t_pre = time.time() - t0
     meds = []
     for r in range(a.repeats):
         ms = []
         for i in range(a.steps):
             pos = a.length + r * a.steps + i
-            s, t = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            s.record(); dec.step([rows[b][pos] for b in range(B)]); t.record(); torch.cuda.synchronize(); ms.append(s.elapsed_time(t))
+            s, t = _accel.Event(enable_timing=True), _accel.Event(enable_timing=True)
+            s.record(); dec.step([rows[b][pos] for b in range(B)]); t.record(); _accel.synchronize(); ms.append(s.elapsed_time(t))
         meds.append(statistics.median(ms))
     alive = statistics.mean(len(dec.fr.alive_positions(b)) for b in range(B))
     med = statistics.median(meds)

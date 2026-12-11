@@ -17,7 +17,10 @@ import torch
 
 class PackedStream:
     def __init__(self, data_dir: str, seq_len: int, n_slots: int, rank: int = 0, world: int = 1,
-                 seed: int = 0, device="cuda"):
+                 seed: int = 0, device=None):
+        if device is None:
+            from .. import _accel
+            device = _accel.DEV
         self.L, self.B, self.dev = seq_len, n_slots, device
         self.tok = np.memmap(os.path.join(data_dir, "tokens.bin"), dtype=np.int32, mode="r")
         self.off = np.fromfile(os.path.join(data_dir, "doc_offsets.bin"), dtype=np.int64)

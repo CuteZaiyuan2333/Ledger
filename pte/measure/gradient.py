@@ -12,6 +12,8 @@ import json
 import re
 import time
 
+from .. import _accel
+
 _BOUND = re.compile(r"[。！？!?\n]|(?<![\dA-Z])\.(?!\d)")
 EDGES = [0, 128, 256, 512, 1024, 2048, 3072, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 1 << 20]
 
@@ -36,8 +38,9 @@ def main():
     import torch.nn.functional as F
     from transformers import AutoTokenizer
     from ..eval.qa import HEAD, TAIL, load_model
-    dev = "cuda"
-    torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False
+    dev = _accel.DEV
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False
     tk = AutoTokenizer.from_pretrained(a.tokenizer)
     ov = dict(grad_ckpt=True)
     if a.window is not None:

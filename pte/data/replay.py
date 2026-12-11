@@ -23,9 +23,12 @@ def position_weights(labels, answer_mix):
 
 
 class ReplayStream:
-    def __init__(self,data_dir,seq_len,n_slots,rank=0,world=1,seed=0,device='cuda',repeat=True):
+    def __init__(self,data_dir,seq_len,n_slots,rank=0,world=1,seed=0,device=None,repeat=True):
         p=Path(data_dir);self.meta=json.loads((p/'meta.json').read_text())
         assert self.meta['seq_len']==seq_len
+        if device is None:
+            from .. import _accel
+            device=_accel.DEV
         self.L,self.B,self.dev=seq_len,n_slots,device
         self.repeat=repeat
         self.ids=np.load(p/'ids.npy',mmap_mode='r')

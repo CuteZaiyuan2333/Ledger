@@ -237,21 +237,22 @@ if __name__ == "__main__":
     # Exact parity check WITH active LogN (n_ref=32.0 so LogN > 1.0 on L=256!)
     import sys; sys.path.insert(0, "/root/FreqDomainLab")
     from pte.visibility import expiry, nocc_x, dense_reference
+    from pte._accel import DEV
     from pte.kernel import Index
 
     torch.manual_seed(0)
     B, L, H, D = 2, 256, 4, 128
-    ids = torch.randint(0, 80, (B, L), device="cuda")
+    ids = torch.randint(0, 80, (B, L), device=DEV)
     e = expiry(ids, 64)
     idx = Index(nocc_x(e), cuda=False)
     vis = dense_reference(ids, 64)
-    tau = torch.tensor([16.0, 32.0, 64.0, 128.0], device="cuda", dtype=torch.float32)
+    tau = torch.tensor([16.0, 32.0, 64.0, 128.0], device=DEV, dtype=torch.float32)
     n_ref = 32.0
 
-    q = torch.randn(B, L, H, D, device="cuda", dtype=torch.bfloat16, requires_grad=True)
-    k = torch.randn(B, L, H, D, device="cuda", dtype=torch.bfloat16, requires_grad=True)
-    v = torch.randn(B, L, H, D, device="cuda", dtype=torch.bfloat16, requires_grad=True)
-    do = torch.randn(B, L, H, D, device="cuda", dtype=torch.bfloat16)
+    q = torch.randn(B, L, H, D, device=DEV, dtype=torch.bfloat16, requires_grad=True)
+    k = torch.randn(B, L, H, D, device=DEV, dtype=torch.bfloat16, requires_grad=True)
+    v = torch.randn(B, L, H, D, device=DEV, dtype=torch.bfloat16, requires_grad=True)
+    do = torch.randn(B, L, H, D, device=DEV, dtype=torch.bfloat16)
     sc = 1.0 / math.sqrt(D)
 
     o_tri = contractive_pte_attention(q, k, v, sc, idx, tau, n_ref=n_ref)
@@ -263,7 +264,7 @@ if __name__ == "__main__":
     k2 = k.detach().float().requires_grad_(True)
     v2 = v.detach().float().requires_grad_(True)
     qc, qp = q2.chunk(2, dim=-1); kc, kp = k2.chunk(2, dim=-1)
-    dt = (torch.arange(L, device="cuda")[:, None] - torch.arange(L, device="cuda")[None, :]).float().clamp(min=0)
+    dt = (torch.arange(L, device=DEV)[:, None] - torch.arange(L, device=DEV)[None, :]).float().clamp(min=0)
     w = torch.pow(2.0, -dt[None, None, :, :] / tau[None, :, None, None])
     cnt_per_q = idx.cnt.repeat_interleave(64, dim=1)[:, :L].float().clamp(min=2.0)  # [B, L]
     logn = (torch.log2(cnt_per_q) / math.log2(n_ref)).clamp(min=1.0)[:, None, :, None]  # [B, 1, L, 1]

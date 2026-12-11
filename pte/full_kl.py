@@ -11,6 +11,13 @@ import torch.nn.functional as F
 from dataclasses import replace
 from torch.utils.checkpoint import checkpoint
 
+from . import _accel
+
+
+def _compiled(fn):
+    """torch.compile(fullgraph=True),平台不支持时(如 Python 3.14)原样返回。"""
+    return torch.compile(fn, fullgraph=True) if _accel.compile_available() else fn
+
 
 class IndependentQKVLoRA(torch.nn.Module):
     """Preserve three independent legacy adapters without trainable zero blocks."""
@@ -77,8 +84,11 @@ def shared_frozen_teacher(student):
 
 
 def project_fp32(hidden, weight):
-    if hidden.is_cuda and hidden.dtype in (torch.bfloat16, torch.float16):
-        return torch.mm(hidden, weight.t(), out_dtype=torch.float32)
+    if hidden.dtype in (torch.bfloat16, torch.float16):
+        if hidden.device.type == "cuda":
+            return torch.mm(hidden, weight.t(), out_dtype=torch.float32)
+        # XPU 的 aten::mm 暂不支持 out_dtype(torch 2.9):转 fp32 乘,数值只高不低
+        return torch.mm(hidden.float(), weight.float().t())
     return F.linear(hidden.float(), weight.float())
 
 
@@ -95,7 +105,7 @@ class _Projection(torch.autograd.Function):
         return g @ w, (g.t() @ h if w.requires_grad else None)
 
 
-@torch.compile(fullgraph=True)
+@_compiled
 def _loss_and_gradient(student, teacher, row_weight, temperature: float):
     ls = F.log_softmax(student / temperature, dim=-1)
     lt = F.log_softmax(teacher / temperature, dim=-1)
@@ -166,7 +176,7 @@ def reference_kl(student, student_weight, teacher, teacher_weight, *, chunk_size
     return total
 
 
-@torch.compile(fullgraph=True)
+@_compiled
 def _joint_loss_and_gradient(student, teacher, kl_weight, answer_weight,
                              targets, ce_scale: float, temperature: float):
     ls = F.log_softmax(student / temperature, dim=-1)

@@ -23,6 +23,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
+from . import _accel
 from .decode import Decoder
 from .model import (LORA_TARGETS_ALL, PTEConfig, PTEModel, apply_lora, load_checkpoint, load_lora_state_dict,
                     lora_state_dict, mark_only_lora_trainable, save_checkpoint)
@@ -31,8 +32,8 @@ from .model import (LORA_TARGETS_ALL, PTEConfig, PTEModel, apply_lora, load_chec
 # ------------------------------------------------------------------------------------- 公共
 def dist_init():
     if "RANK" in os.environ:
-        local = int(os.environ["LOCAL_RANK"]); torch.cuda.set_device(local)
-        dist.init_process_group("nccl")
+        local = int(os.environ["LOCAL_RANK"]); _accel.set_device(local)
+        dist.init_process_group("nccl" if _accel.backend() == "cuda" else "ccl")
         return dist.get_rank(), dist.get_world_size(), local
     return 0, 1, 0
 
@@ -336,7 +337,7 @@ def run_pretrain(a, rank, world, dev, log):
                 raise ValueError("预训练精确恢复要求相同卡数")
             state = states[rank]; stream.load_state(state["stream"])
             torch.set_rng_state(state["torch_rng"])
-            torch.cuda.set_rng_state(state["cuda_rng"], dev)
+            _accel.set_rng_state(state.get("accel_rng", state.get("cuda_rng")))
         elif world == 1:
             stream.load_state(ck["stream"])
         else:
@@ -351,7 +352,7 @@ def run_pretrain(a, rank, world, dev, log):
 
     def save_pretrain(path, step):
         state = dict(stream=stream.state(), torch_rng=torch.get_rng_state(),
-                     cuda_rng=torch.cuda.get_rng_state(dev))
+                     accel_rng=_accel.rng_state(dev))
         states = [None] * world if rank == 0 else None
         if world > 1:
             dist.gather_object(state, states, dst=0)
@@ -366,7 +367,10 @@ def run_pretrain(a, rank, world, dev, log):
         % (sum(p.numel() for p in model.parameters()) / 1e6, a.seq_len, a.batch, a.accum,
            a.seq_len * a.batch * a.accum, world, a.steps))
     model.train(); t0 = time.time(); win_tok = 0; hist = []
-    fwd = torch.compile(model) if a.compile else model
+    do_compile = a.compile and _accel.compile_available()
+    if a.compile and not do_compile:
+        log('[pretrain] 当前 Python 不支持 torch.compile,改走 eager')
+    fwd = torch.compile(model) if do_compile else model
     for step in range(step0, a.steps):
         lr = lr_at(step, a.steps, a.warmup, a.lr, a.min_lr)
         tot_loss = 0.0
@@ -491,7 +495,7 @@ def run_grpo(a, rank, world, dev, log):
             stat["var"] += 1
             mu = sum(rs) / len(rs); sd = (sum((x - mu) ** 2 for x in rs) / len(rs)) ** 0.5
             entries.append((pid, gens, lps, [(x - mu) / (sd + 1e-6) for x in rs]))
-        torch.cuda.synchronize(); t_roll = time.time() - t_roll
+        _accel.synchronize(); t_roll = time.time() - t_roll
         t_upd = time.time(); model.train(); nup = 0
         for pid, gens, lps_roll, adv in entries:
             uq = {}
@@ -523,7 +527,7 @@ def run_grpo(a, rank, world, dev, log):
         if world > 1:
             dist.all_reduce(gs)
         gn = opt.step(a.lr, a.clip) if int(gs[4]) else 0.0               # 无更新组时仍同步(零梯度)
-        torch.cuda.synchronize()
+        _accel.synchronize()
         mrate = float(gs[0]) / max(1.0, float(gs[1]))
         rec = dict(it=it, r=round(float(gs[5]) / max(1.0, float(gs[3])), 3), var=int(gs[2]), groups=int(gs[3]),
                    nup=int(gs[4]), mask=round(mrate, 4), inval=int(gs[6]), roll_s=round(t_roll, 1),
@@ -592,7 +596,7 @@ def main():
     if a.mode in ("sft", "grpo") and a.lr == 3e-4:
         a.lr, a.min_lr = (2e-5, 2e-6) if a.mode == "sft" else (2e-6, 2e-6)
     rank, world, local = dist_init()
-    dev = "cuda:%d" % local
+    dev = _accel.device(local)
     torch.manual_seed(a.seed + rank)
     os.makedirs(a.out, exist_ok=True)
     log = Log(a.out, rank)

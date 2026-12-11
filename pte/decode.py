@@ -18,7 +18,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-from . import kernel, kernel_cuda
+from . import _accel, kernel, kernel_cuda
 from .model import PTEModel
 from .visibility import Frontier
 
@@ -98,16 +98,18 @@ class Decoder:
         self.cos, self.sin = model.rope_tables(max_pos, self.dev)
         # split-K 段数(Triton 批量路径):程序数 ≥ 2·SM,且不少于 6 段。整步实测(bench --ns):B=64 时 1→4-6 段快 13%;
         # B=8 32k 对段数非单调且逐次可复现(bf16 3/4/6 段 = 6.20/6.32/6.19 ms,int8 5.31/5.17/4.90),取 6
-        sms = torch.cuda.get_device_properties(self.dev).multi_processor_count if self.dev.type == "cuda" else 8
+        sms = _accel.sms(self.dev) or 8
         self.scratch = kernel.DecodeScratch(B, Hkv, H // Hkv, hd, ns or max(6, min(64, (2 * sms) // (B * Hkv))), self.dev)
         self.qs = torch.empty(B, H, hd, device=self.dev, dtype=dt)          # 归一+旋转+乘 scale 后的 q(融合核输出)
         self.t = None                                   # [B] 主机端各行位置
         # 定形缓冲:主机(锁页)→ 设备,列 = tok, t, new, old, dead0, dead1
-        self._host = torch.empty(B, 6, dtype=torch.long, pin_memory=(self.dev.type == "cuda"))
+        self._host = torch.empty(B, 6, dtype=torch.long, pin_memory=_accel.pin_memory(self.dev))
         self._in = torch.zeros(B, 6, dtype=torch.long, device=self.dev)
         self._logits = torch.empty(B, cfg.vocab_size, device=self.dev, dtype=torch.float32)
-        self._copied = torch.cuda.Event()               # 上一步输入拷贝完成的标记,主机缓冲复用前等待
-        self.use_graph = graph
+        self._copied = _accel.Event()                   # 上一步输入拷贝完成的标记,主机缓冲复用前等待
+        self.use_graph = bool(graph) and _accel.graph_available()
+        if graph and not self.use_graph:
+            _accel.warn_unsupported("设备图捕获", "解码器退回逐算子路径;功能一致,仅少一些启动开销")
         self._graph = None
         # B=1 融合路径
         plain = all(type(l.qkv) is torch.nn.Linear and type(l.o_proj) is torch.nn.Linear and type(l.ffn.gate_up) is torch.nn.Linear
@@ -228,7 +230,8 @@ class Decoder:
     # ---- 设备端整步:只读 self._in,写 self._logits 与槽表/簿记张量 ----
     @staticmethod
     def _lin(x: torch.Tensor, lin) -> torch.Tensor:
-        """线性层:B=1 时走 GEMV(cuBLAS 对 M=1 的 GEMM 会挑 64 行 tile 的核,读权重慢一倍)。"""
+        """线性层:B=1 时走 GEMV(CUDA 的 cuBLAS 对 M=1 的 GEMM 会挑 64 行 tile 的核,读权重慢一倍;
+        XPU 上同样走 torch.mv,由 oneDNN 选 GEMV)。"""
         if x.shape[0] == 1 and not hasattr(lin, "lora_A"):
             return torch.mv(lin.weight, x[0]).view(1, -1)
         return lin(x)
@@ -312,13 +315,13 @@ class Decoder:
         捕获本身不执行任何算子。"""
         d = self.fr.dummy
         self._in.copy_(torch.tensor([[0, tb, d, d, d, d] for tb in self.t], dtype=torch.long))
-        s = torch.cuda.Stream(); s.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(s):
+        s = _accel.Stream(); s.wait_stream(_accel.current_stream())
+        with _accel.stream_context(s):
             for _ in range(3):
                 self._step_dev()
-        torch.cuda.current_stream().wait_stream(s)
-        g = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(g):
+        _accel.current_stream().wait_stream(s)
+        g = _accel.graph_cls()()
+        with _accel.graph_context(g):
             self._step_dev()
         self.fr.pos[:, d] = -1; self.fr.latest[:, d] = False
         self._graph = g
