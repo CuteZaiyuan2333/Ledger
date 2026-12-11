@@ -105,12 +105,13 @@ index = Index.build(tokens, W=512)    # Shared across all layers and attention h
 
 ### 2. 30-Second Verification with Pretrained Checkpoints (Hugging Face)
 
-We release **9 GPU-verified BF16 checkpoints** (5 **Ledger** models + 4 matched **Full Attention** controls) together with the bundled held-out validation files (`eval_data/val_l2.bin`, `eval_data/val_pg19_l2.bin`, `eval_data/ruler_words.json` — only **42 MB total**) at [`1i23uy419234102/Ledger`](https://huggingface.co/1i23uy419234102/Ledger). You can verify every headline result directly on GPU without downloading or preprocessing full training corpora:
+We release **10 GPU-verified BF16 checkpoints** (6 **Ledger** models + 4 matched **Full Attention** controls) together with the bundled held-out validation files (`eval_data/val_l2.bin`, `eval_data/val_pg19_l2.bin`, `eval_data/ruler_words.json` — only **42 MB total**) at [`1i23uy419234102/Ledger`](https://huggingface.co/1i23uy419234102/Ledger). You can verify every headline result directly on GPU without downloading or preprocessing full training corpora:
 
 | Task | Ledger Checkpoint | Matched Full-Attention Control |
 | :--- | :--- | :--- |
 | **RULER 8k → 128k** (12L, 71.3M) | `ledger_ruler_8k_s0.pt` | `full_ruler_8k_s0.pt` |
 | **RULER 32k → 256k / 512k** (12L, 71.3M) | `ledger_ruler_32k_s2.pt` | *(8k control + YaRN in paper)* |
+| **16-Hop Variable Tracking & Single-Needle** (12L, 71.3M) | `ledger_vt16_8k_s0.pt` | *(Table 2: Full 99.7% vs Ledger 100%)* |
 | **FWE 4k → 32k** (12L, 71.3M) | `ledger_fwe_15k_s0.pt` | `full_fwe_15k_s0.pt` |
 | **CWE 4k–16k → 32k** (12L, 71.3M) | `ledger_cwe_30k_s0.pt` | `full_cwe_15k_s0.pt` |
 | **PG19 1B-tok 8k / 64k PPL** (24L, 109.9M) | `ledger_pg19_24L_s0.pt` | `full_pg19_24L_s0.pt` |
