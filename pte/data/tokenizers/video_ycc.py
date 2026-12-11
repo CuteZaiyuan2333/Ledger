@@ -14,7 +14,12 @@ import os, sys, glob, json, time
 import numpy as np, torch
 from pathlib import Path
 
-MM = Path.home() / "mm_test"; DEV = "cuda"
+MM = Path.home() / "mm_test"
+try:                                                       # 与其余模块共用设备选择(PTE_DEVICE 可覆盖)
+    from pte import _accel
+    DEV = _accel.DEV
+except ImportError:                                        # 未安装本仓库时退回旧行为
+    DEV = "cuda"
 
 _src = open(Path(__file__).with_name("vid_lap_tok.py")).read().split("vids = sorted(")[0]
 exec(_src)                                    # 定版基 + frames_of/encode/decode/psnr

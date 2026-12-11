@@ -102,7 +102,8 @@ with torch.no_grad():
             ref = F.linear(h[len(prompts[b]) - 1:L - 1], m.out_weight()).float()
             agree.append((lg[b].argmax(-1) == ref.argmax(-1)).float().mean().item())
             cmin.append(F.cosine_similarity(lg[b], ref, dim=-1).min().item())
-        print("[3] 解码器(%s) vs 整行前向:argmax 一致 %s  cos最小 %s" % ("graph" if graph else "eager",
+        print("[3] 解码器(%s) vs 整行前向:argmax 一致 %s  cos最小 %s" % (
+              "graph" if graph and _accel.graph_available() else "eager",
               [round(x, 3) for x in agree], [round(x, 5) for x in cmin]))
         assert min(cmin) > 0.995 and min(agree) > 0.9
         del dec

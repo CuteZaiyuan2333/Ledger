@@ -2,11 +2,13 @@
 
     # 前向:BM,BN,warps,stages
     python tests/sweep_attn.py --kernel fwd --L 16384 --configs "128,64,4,3;128,128,8,3;256,64,8,2"
-    # 前向+反向(三核同一组块参数)
-    python tests/sweep_attn.py --kernel fwd_bwd --L 8192 --configs "128,64,4,3;64,64,4,2"
+    # 前向+反向:BM,BN,warps,stages[,DKDV_BQ[,DQ_BM[,DKDV_BM]]]
+    #   前 4 项是前向块;后面可选地覆盖 dkdv 查询 tile、dq 查询块、dkdv 键块(缺省沿用模块当前值)
+    python tests/sweep_attn.py --kernel fwd_bwd --L 8192 --configs "256,32,8,2,16;128,64,4,3,64"
 
 每配置:编译 + 2 次预热 + 5 次计时取中位;输出与第一个配置比较(max|Δ|、cos)。
-默认词表缺失时用 Zipf 随机词元,不依赖外部数据。
+默认词表缺失时用 Zipf 随机词元,不依赖外部数据。CUDA 上若要只测 Triton,
+先 `export PTE_NO_CUDA_KERNELS=1`(否则 128/256 键块会选到 pte/csrc 的 CUDA 核)。
 """
 import argparse, json, os, statistics, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -51,10 +53,17 @@ def timed(fn):
 ref = None
 for cs in a.configs.split(";"):
     cfg = tuple(int(x) for x in cs.split(","))
-    bm, bn, nw, ns = cfg
-    K.FWD_BM, K.FWD_BN, K.FWD_WARPS, K.FWD_STAGES = bm, bn, nw, ns
-    K._fwd_resolved = False
-    idx = K.Index(nocc_x, cuda=False)
+    bm, bn, nw, ns = cfg[:4]
+    bq = cfg[4] if len(cfg) > 4 else K.DKDV_BQ
+    dqb = cfg[5] if len(cfg) > 5 else K.DQ_BM
+    kbm = cfg[6] if len(cfg) > 6 else K.DKDV_BM
+    K.FWD_BM, K.DQ_BM, K.DKDV_BM = bm, dqb, kbm
+    K.FWD_BN = K.DQ_BN = bn
+    K.FWD_WARPS = K.DQ_WARPS = K.DKDV_WARPS = nw
+    K.FWD_STAGES = K.DQ_STAGES = K.DKDV_STAGES = ns
+    K.DKDV_BQ = bq
+    K._fwd_resolved = True                                # 不让 fwd_block() 按 CUDA 核再改块大小
+    idx = K.Index(nocc_x, cuda=True)                      # 按上面的全局块参数建全部索引表
     try:
         qq = q.clone().requires_grad_(a.kernel == "fwd_bwd")
         t0 = time.time()

@@ -9,7 +9,7 @@
 
 Official implementation, Triton/CUDA kernels, and experimental archive for **Ledger: Sublinear KV-Cache Attention via Token Last Occurrences** (Yuyue Li, National Elite Institute of Engineering, Chongqing University).
 
-> **Intel XPU port:** this branch (`xpu`) runs the Triton path on Intel Arc GPUs. See [README_XPU.md](README_XPU.md) for setup, verified features, and B580 tuning.
+> **Intel XPU port (partial):** this branch (`xpu`) runs part of the Triton path on Intel Arc GPUs (single card only). The port is AI-assisted and limited in scope: multi-GPU, vLLM, Qwen3 checkpoint conversion/eval/serve, CUDA graphs and `torch.compile` are **not** ported or verified. **Do not use it for production or critical work unless you have reviewed and tested it yourself.** See [README_XPU.md](README_XPU.md) for setup, verified features, and B580 tuning.
 
 | **1,125×** KV Reduction | **90.3%** at 16× Zero-Calib | **+0.85% / 16.91** PG19 PPL | **5.5× / 6.71×** on A100 |
 | :---: | :---: | :---: | :---: |

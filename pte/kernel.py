@@ -80,11 +80,11 @@ def fwd_block(cuda: bool = True) -> int:
     if not _fwd_resolved:
         _fwd_resolved = True
         if kernel_cuda.load() is not None:
-            if CUDA_FWD:
+            if CUDA_FWD and "PTE_FWD_BM" not in os.environ:
                 FWD_BM = 256
-            if CUDA_DQ:
+            if CUDA_DQ and "PTE_DQ_BM" not in os.environ:
                 DQ_BM = 128
-            if CUDA_DKDV:
+            if CUDA_DKDV and "PTE_DKDV_BM" not in os.environ:
                 DKDV_BM = 128
     return FWD_BM if cuda else 128
 # 已试并否决(2026-10-08):分段形态(分支前向)的前向/dq 按可读位置表切段(split-K)补并行度——前缀 30k、4 行 × 256 查询时

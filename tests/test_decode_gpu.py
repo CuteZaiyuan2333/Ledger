@@ -74,7 +74,9 @@ for b in range(B):
     assert min(coss[b]) > 0.995 and ag > 0.9, (b, ag, min(coss[b]))
     if marg_bad[b]:
         assert mb < 0.5 * statistics.median(marg[b]), ("分歧不在近平票处", b, mb, statistics.median(marg[b]))
-print("graph 重放 vs 逐算子:%d 步 logits 最大绝对差 %.3e(逐位相同步数 %d/%d)" % (a.steps, max(gdiff), sum(1 for g in gdiff if g == 0.0), a.steps))
+print("%s:%d 步 logits 最大绝对差 %.3e(逐位相同步数 %d/%d)" % (
+    "graph 重放 vs 逐算子" if _accel.graph_available() else "逐算子两次运行(设备图不可用)",
+    a.steps, max(gdiff), sum(1 for g in gdiff if g == 0.0), a.steps))
 assert max(gdiff) < 1e-3, max(gdiff)
 assert all(dec.fr.alive_positions(b) == dec_e.fr.alive_positions(b) for b in range(B))
 # 续批:把行 1 换成新提示,其余行继续;新行按并行前向参考逐步对拍,老行不受影响
@@ -109,5 +111,6 @@ def _time(d, off):
 full = [pool[:Ltot[0] + 128], pool[5000:5000 + Ltot[1] + 128], pool[9000:9000 + Ltot[2] + 128]]
 dec2 = Decoder(m, B, Decoder.capacity(full, cfg.window, 128)); dec2.prefill(rows)
 dec2e = Decoder(m, B, Decoder.capacity(full, cfg.window), graph=False); dec2e.prefill(rows)
-print("每步耗时中位(B=%d):graph %.2f ms   逐算子 %.2f ms" % (B, _time(dec2, 0), _time(dec2e, 0)))
+print("每步耗时中位(B=%d):%s %.2f ms   逐算子 %.2f ms" % (
+    B, "graph" if _accel.graph_available() else "graph 请求已回退", _time(dec2, 0), _time(dec2e, 0)))
 print("DECODE_PARITY_OK")

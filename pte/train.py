@@ -33,7 +33,7 @@ from .model import (LORA_TARGETS_ALL, PTEConfig, PTEModel, apply_lora, load_chec
 def dist_init():
     if "RANK" in os.environ:
         local = int(os.environ["LOCAL_RANK"]); _accel.set_device(local)
-        dist.init_process_group("nccl" if _accel.backend() == "cuda" else "ccl")
+        dist.init_process_group({"cuda": "nccl", "xpu": "ccl"}.get(_accel.backend(), "gloo"))
         return dist.get_rank(), dist.get_world_size(), local
     return 0, 1, 0
 

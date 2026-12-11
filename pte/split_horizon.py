@@ -12,7 +12,7 @@ import torch
 import triton
 import triton.language as tl
 
-LOG2E: tl.constexpr = 1.4426950408889634
+LOG2E = tl.constexpr(1.4426950408889634)
 
 
 @triton.jit
@@ -235,7 +235,6 @@ def contractive_pte_attention(q, k, v, scale, index, tau, n_ref=2048.0):
 
 if __name__ == "__main__":
     # Exact parity check WITH active LogN (n_ref=32.0 so LogN > 1.0 on L=256!)
-    import sys; sys.path.insert(0, "/root/FreqDomainLab")
     from pte.visibility import expiry, nocc_x, dense_reference
     from pte._accel import DEV
     from pte.kernel import Index
@@ -277,7 +276,11 @@ if __name__ == "__main__":
     (o_ref * do.float()).sum().backward()
 
     print(f"NATIVE LogN PARITY CHECK (bf16 Triton vs fp32 Dense, logn max={logn.max().item():.2f}):")
-    print(f"  out rel = {(o_tri.float() - o_ref).norm().item() / o_ref.norm().item():.5f}")
-    print(f"  dq  rel = {(dq_tri.float() - q2.grad).norm().item() / q2.grad.norm().item():.5f}")
-    print(f"  dk  rel = {(dk_tri.float() - k2.grad).norm().item() / k2.grad.norm().item():.5f}")
-    print(f"  dv  rel = {(dv_tri.float() - v2.grad).norm().item() / v2.grad.norm().item():.5f}")
+    rels = dict(out=(o_tri.float() - o_ref).norm().item() / o_ref.norm().item(),
+                dq=(dq_tri.float() - q2.grad).norm().item() / q2.grad.norm().item(),
+                dk=(dk_tri.float() - k2.grad).norm().item() / k2.grad.norm().item(),
+                dv=(dv_tri.float() - v2.grad).norm().item() / v2.grad.norm().item())
+    for name, rel in rels.items():
+        print(f"  {name:3s} rel = {rel:.5f}")
+    assert all(rel < 0.01 for rel in rels.values()), rels               # bf16 vs fp32,同量级误差
+    print("CROPE_PARITY_OK")

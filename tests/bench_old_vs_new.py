@@ -5,7 +5,10 @@
 --sec 1,2,3 选节。
 """
 import argparse, json, statistics, sys, time, os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import torch, torch.nn.functional as F
+
+from pte import _accel
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--ckpt", default="/home/lyy2/qwen3_0.6b_native.pt")

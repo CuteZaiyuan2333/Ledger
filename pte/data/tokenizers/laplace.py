@@ -22,7 +22,11 @@ import torch
 import torch.nn.functional as F
 
 MM = Path.home() / "mm_test"
-DEV = "cuda" if torch.cuda.is_available() else "cpu"
+try:                                                       # 与其余模块共用设备选择(PTE_DEVICE 可覆盖)
+    from ... import _accel
+    DEV = _accel.DEV
+except ImportError:                                        # 脱离包单独运行(如复制到别处)时退回旧行为
+    DEV = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 # ══════════════════════════ 音频 ══════════════════════════
