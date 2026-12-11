@@ -18,12 +18,25 @@ Official implementation, Triton/CUDA kernels, and experimental archive for **Led
   <img src="assets/overview.png" width="96%" alt="Overview of Ledger (Figure 1)"/>
 </p>
 
-## Why Ledger?
+## How Ledger Works
 
-Full attention retains and reads every prefix position at each decoding step, making KV-cache memory and per-step computation grow linearly with context length. **Ledger** replaces indefinite retention with a causal, token-recurrence access rule shared across all layers:
+Most long-context efficiency methods either **keep a full $O(T)$ KV cache** while selecting top-$K$ blocks per query (e.g., NSA, MoBA, Quest), or **compress history into a fixed-size recurrent state** (e.g., Mamba-2, linear attention) that struggles on dense multi-binding recall, or **evict KV entries heuristically at inference time** (e.g., H2O, StreamingLLM, TOVA) without training the network to route around eviction.
 
-- **Last-Occurrence Access Rule & Permanent Deletion**: Each query reads a local window of width $W$ plus the most recent occurrence of every observed token type in the prefix. Once an earlier occurrence exits the window and its type recurs, its KV entry is **permanently deleted** ($R(t+1) \subseteq R(t) \cup \{t+1\}$), yielding sublinear KV-cache growth governed by Heaps' law while deeper layers recover evicted content via surviving relays.
-- **Zero-Parameter Split-Horizon Scoring**: Keeps cached keys immutable (no frequency warping or test-time calibration) by combining an undamped global content channel, fixed-frequency distance-damped local rotary phases ($2^{-\Delta_{ij}/\tau_h}$), and query-side live-count LogN scaling ($\beta(n_i) = \max(1, \log_2 n_i / \log_2 N_{\mathrm{ref}})$) in a single fused Triton kernel.
+**Ledger** takes a different route — it replaces indefinite retention with a simple, causal, **token-recurrence access rule shared across all layers and heads**, and trains the Transformer end-to-end to route information through surviving relays:
+
+1. **Last-Occurrence Access Rule & Permanent KV Deletion**:  
+   At step $t$, each query reads a local sliding window of width $W$ plus the **most recent occurrence of every token type** seen in the prefix. Once an older occurrence of a token exits the local window and that token type recurs, its KV entry is **permanently deleted** ($R(t+1) \subseteq R(t) \cup \{t+1\}$) — it never re-enters the cache. By Heaps' law on BPE streams, the live KV cache grows strictly **sublinearly** with context length: on Qwen3-tokenized text from **1M to 64M tokens**, Ledger's cache grows only **$1.89\times$** (`31,602 → 59,671` entries, just **$1/1{,}125$** of full attention).
+
+2. **Cross-Layer Relays (`B → D → Q`) — "Forget the Token, Retain the Information"**:  
+   Why doesn't permanently deleting high-frequency tokens (such as single digits in a 7-digit value) destroy information? While a value token $B$ is still inside the local window $W$, surrounding rarer tokens $D$ read $B$ in early layers and fold its content into their own hidden states. Even after every original occurrence of $B$ is overwritten and permanently deleted, deeper layers read $D$ directly across hundreds of thousands of tokens.  
+   - **Strict indirect-retrieval audit**: On 256k (`320/320`) and 512k (`160/160`) RULER queries, **100.0% of original value tokens are permanently deleted** before answer time, yet Ledger still achieves **90.0% / 70.6%** exact match purely via cross-layer relays.
+
+3. **Zero-Calibration Streaming Extrapolation (Split-Horizon Scoring)**:  
+   Post-hoc RoPE scaling methods (YaRN, NTK, PI) require knowing the target length $L_{\text{test}}$ in advance, warp cached keys across lengths, and degrade proximal recall (dropping from `98.3%` to `85.4%` at 128k). Ledger keeps cached keys **strictly immutable** by pairing its reading rule with **Split-Horizon Scoring** inside a single fused Triton kernel (`pte/split_horizon.py`):
+   - **Undamped global content channel** (NoPE half of each head) for distance-invariant relay lookup;
+   - **Fixed-frequency distance-damped rotary channel** ($2^{-\Delta_{ij}/\tau_h}$ on the RoPE half) for sharp local order without long-range phase drift;
+   - **Query-side live-count LogN scaling** ($\beta(n_i) = \max(1, \log_2 n_i / \log_2 N_{\mathrm{ref}})$) computed dynamically from the exact number of live Ledger entries $n_i$.  
+   Result: **zero extra parameters, zero key mutation, and zero test-time calibration** from 8k all the way to 512k.
 
 <p align="center">
   <img src="assets/extrapolation.png" width="92%" alt="Zero-Calibration Extrapolation Comparisons (Figure 4)"/>
@@ -54,11 +67,14 @@ Ledger/
 │   ├── measure/             # Graph radius & effective-cut (max-flow / bipartite matching) tools
 │   └── serve/               # vLLM serving integration & concurrent decoding utilities
 ├── experiments/             # Paper reproduction scripts (Tables 2–6 & Appendices F–I)
+│   ├── prepare_data.py      # One-command Llama-2 32k uint16 dataset builder (FineWeb-Edu & PG19)
+│   ├── eval_checkpoint.py   # One-command GPU verifier for released Hugging Face BF16 checkpoints
 │   ├── ruler_8k_extrap.py   # 8k curriculum, 128k–512k extrapolation, and FineWeb-Edu width scaling
 │   ├── ruler_16k_32k.py     # 16k/32k zero-calibration continuation (+2k steps without YaRN)
 │   ├── ruler_proximal_128k.py # 128k-background proximal recall audit (<=512 and <=8k targets)
 │   ├── agg_fwe_cwe.py       # Frequent/Common Words Extraction (FWE/CWE)
-│   └── pg19_lm.py           # 3-seed PG19 1B-token language modeling (6L / 12L / 24L)
+│   ├── pg19_lm.py           # 3-seed PG19 1B-token language modeling (6L / 12L / 24L)
+│   └── ruler_words.json     # Word list for RULER / FWE / CWE generators
 ├── results/                 # Raw JSON outputs backing all paper tables and figures
 └── tests/                   # Unit and GPU correctness tests
 ```
@@ -87,15 +103,39 @@ r_s = expiry(tokens, W=512)           # Closed readable intervals I(s) = [s, r(s
 index = Index.build(tokens, W=512)    # Shared across all layers and attention heads
 ```
 
-### 2. Quick Verification with Pretrained Checkpoints (Hugging Face)
+### 2. 30-Second Verification with Pretrained Checkpoints (Hugging Face)
 
-Verified BF16 checkpoints (both **Ledger** and matched **Full Attention** controls) plus bundled validation splits (`eval_data/`) are hosted at [`1i23uy419234102/Ledger`](https://huggingface.co/1i23uy419234102/Ledger):
+We release **9 GPU-verified BF16 checkpoints** (5 **Ledger** models + 4 matched **Full Attention** controls) together with the bundled held-out validation files (`eval_data/val_l2.bin`, `eval_data/val_pg19_l2.bin`, `eval_data/ruler_words.json` — only **42 MB total**) at [`1i23uy419234102/Ledger`](https://huggingface.co/1i23uy419234102/Ledger). You can verify every headline result directly on GPU without downloading or preprocessing full training corpora:
+
+| Task | Ledger Checkpoint | Matched Full-Attention Control |
+| :--- | :--- | :--- |
+| **RULER 8k → 128k** (12L, 71.3M) | `ledger_ruler_8k_s0.pt` | `full_ruler_8k_s0.pt` |
+| **RULER 32k → 256k / 512k** (12L, 71.3M) | `ledger_ruler_32k_s2.pt` | *(8k control + YaRN in paper)* |
+| **FWE 4k → 32k** (12L, 71.3M) | `ledger_fwe_15k_s0.pt` | `full_fwe_15k_s0.pt` |
+| **CWE 4k–16k → 32k** (12L, 71.3M) | `ledger_cwe_30k_s0.pt` | `full_cwe_15k_s0.pt` |
+| **PG19 1B-tok 8k / 64k PPL** (24L, 109.9M) | `ledger_pg19_24L_s0.pt` | `full_pg19_24L_s0.pt` |
 
 ```bash
+pip install huggingface_hub
+
+# Download bundled 42 MB eval_data/ and ungated Llama-2 32k tokenizer.model
+python -c "
+import os, shutil
+from huggingface_hub import hf_hub_download
+for repo, fn, dst in [
+    ('1i23uy419234102/Ledger', 'eval_data/val_l2.bin', 'data/fw30m_l2/val_l2.bin'),
+    ('1i23uy419234102/Ledger', 'eval_data/val_pg19_l2.bin', 'data/pg19_l2/val_pg19_l2.bin'),
+    ('NousResearch/Llama-2-7b-hf', 'tokenizer.model', 'data/llama2_tokenizer.model'),
+]:
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy(hf_hub_download(repo, fn), dst)
+"
+
 # Auto-downloads checkpoints from Hugging Face and verifies on GPU:
 PYTHONPATH=.:experiments python experiments/eval_checkpoint.py --task ruler --mode crope_logn --ckpt ledger_ruler_8k_s0.pt --lengths 8192 131072
 PYTHONPATH=.:experiments python experiments/eval_checkpoint.py --task ruler --mode crope_logn --ckpt ledger_ruler_32k_s2.pt --lengths 131072 262144
 PYTHONPATH=.:experiments python experiments/eval_checkpoint.py --task pg19  --mode crope_logn --layers 24 --ckpt ledger_pg19_24L_s0.pt --lengths 8192 65536
+PYTHONPATH=.:experiments python experiments/eval_checkpoint.py --task pg19  --mode full_attn  --layers 24 --ckpt full_pg19_24L_s0.pt   --lengths 8192 65536
 ```
 
 ### 3. Preparing Full Training Datasets
