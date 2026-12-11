@@ -8,6 +8,8 @@ authors:
     email: 20242803@stu.cqu.edu.cn
     affiliation: "National Elite Institute of Engineering, Chongqing University"
 repository-code: "https://github.com/Mr-Skeleton-Max/Ledger"
+doi: "10.5281/zenodo.25079615"
+url: "https://doi.org/10.5281/zenodo.25079615"
 license: Apache-2.0
 version: "1.0.0"
 date-released: "2026-12-08"

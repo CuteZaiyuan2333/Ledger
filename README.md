@@ -2,6 +2,7 @@
 
 > **Forget the token, retain the information.**
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25079615.svg)](https://doi.org/10.5281/zenodo.25079615)
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(v1.0.0)-b31b1b.svg)](https://github.com/Mr-Skeleton-Max/Ledger/releases/download/v1.0.0/Ledger_Preprint_v1.pdf)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen.svg)](https://github.com/Mr-Skeleton-Max/Ledger/releases/tag/v1.0.0)
@@ -114,11 +115,13 @@ All raw experimental logs (`*.json`) used to generate the tables and figures in 
 ## Citation
 
 ```bibtex
-@article{li2026ledger,
+@misc{li2026ledger,
   title={Ledger: Sublinear KV-Cache Attention via Token Last Occurrences},
   author={Li, Yuyue},
-  journal={arXiv preprint},
-  year={2026}
+  year={2026},
+  publisher={Zenodo},
+  doi={10.5281/zenodo.25079615},
+  url={https://doi.org/10.5281/zenodo.25079615}
 }
 ```
 
