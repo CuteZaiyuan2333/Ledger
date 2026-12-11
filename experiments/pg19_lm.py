@@ -12,6 +12,7 @@ Ledger Table 3 Replacement — PG19 From-Scratch Language Modeling (6L / 12L / 2
 import argparse, json, math, os, time
 import numpy as np
 import torch
+from pte import _accel
 import torch.nn.functional as F
 
 from ruler_8k_extrap import UnifiedLedgerModel, RMSNorm, _apply_rope
@@ -95,9 +96,9 @@ def eval_pg19_full(m, va, T, n_win, detailed=False):
         if s + T + 1 > len(va):
             break
         ch = va[s:s + T + 1].astype(np.int64)
-        x = torch.from_numpy(ch[:-1]).view(1, T).cuda()
-        y = torch.from_numpy(ch[1:]).view(1, T).cuda()
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        x = torch.from_numpy(ch[:-1]).view(1, T).to(_accel.DEV)
+        y = torch.from_numpy(ch[1:]).view(1, T).to(_accel.DEV)
+        with _accel.autocast():
             h = m.forward_hidden(x)
             if not detailed:
                 loss_sum += FastTritonChunkedCEFn.apply(h.reshape(-1, m.d_model), m.lm_head.weight, y.reshape(-1), 2048, False).item()
@@ -144,17 +145,18 @@ def main():
     ap.add_argument("--data-dir", default="data/pg19_l2")
     args = ap.parse_args()
 
-    torch.backends.cuda.matmul.allow_tf32 = True
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
     torch.manual_seed(args.seed); np.random.seed(args.seed)
 
     tr = np.memmap(os.path.join(args.data_dir, "train_pg19_l2.bin"), dtype=np.uint16, mode="r")
     va = np.memmap(os.path.join(args.data_dir, "val_pg19_l2.bin"), dtype=np.uint16, mode="r")
 
     if args.mode == "full_attn":
-        m = FullAttnModel(vocab_size=32000, n_layers=args.layers, d_model=512, n_heads=4, d_ff=1408, rope_base=100000.0).cuda()
+        m = FullAttnModel(vocab_size=32000, n_layers=args.layers, d_model=512, n_heads=4, d_ff=1408, rope_base=100000.0).to(_accel.DEV)
     else:
         m = UnifiedLedgerModel(vocab_size=32000, n_layers=args.layers, d_model=512, n_heads=4, d_ff=1408,
-                               W=512, mode="crope_logn", tie=False, rope_base=100000.0).cuda()
+                               W=512, mode="crope_logn", tie=False, rope_base=100000.0).to(_accel.DEV)
     n_p = sum(p.numel() for p in set(m.parameters())) / 1e6
     decay = [p for p in set(m.parameters()) if p.ndim >= 2]
     nodecay = [p for p in set(m.parameters()) if p.ndim < 2]
@@ -191,9 +193,9 @@ def main():
                 ch = tr[s:s + 8193].astype(np.int64)
                 xs.append(ch[:-1]); ys.append(ch[1:])
             w_ptr += micro
-            x = torch.from_numpy(np.stack(xs, axis=0)).cuda(non_blocking=True)
-            y = torch.from_numpy(np.stack(ys, axis=0)).cuda(non_blocking=True)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            x = torch.from_numpy(np.stack(xs, axis=0)).to(_accel.DEV, non_blocking=True)
+            y = torch.from_numpy(np.stack(ys, axis=0)).to(_accel.DEV, non_blocking=True)
+            with _accel.autocast():
                 h = m.forward_hidden(x)
                 loss = FastTritonChunkedCEFn.apply(h.reshape(-1, 512), m.lm_head.weight, y.reshape(-1), 2048, False) / ga
             loss.backward()

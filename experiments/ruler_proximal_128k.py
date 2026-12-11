@@ -1,12 +1,13 @@
 import argparse, json, sys, time
 import numpy as np
 import torch
+from pte import _accel
 
 sys.path.insert(0, ".")
 from ruler_8k_extrap import UnifiedLedgerModel, Llama2RulerGenerator, evaluate_ruler
 
 
-def sample_proximal_batch(gen, B, T, nb, n_prox, prox_window, rng, dev="cuda"):
+def sample_proximal_batch(gen, B, T, nb, n_prox, prox_window, rng, dev=_accel.DEV):
     """
     Total length T (e.g. 131072), nb bindings total (e.g. 64):
       - n_prox target needles placed inside [body_len - prox_window, body_len)
@@ -91,7 +92,7 @@ def eval_proximal(model, gen, T, nb, n_prox, prox_window, n_rows, seed=12345):
     for _ in range(n_rows):
         ids, b_t, t_t, y_t, qid_t, dists = sample_proximal_batch(gen, 1, T, nb, n_prox, prox_window, rng)
         all_dists.extend(dists)
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        with _accel.autocast():
             logits = model.answer_logits(ids, b_t, t_t)
         preds = logits.argmax(dim=-1)
         eq = (preds == y_t)
@@ -100,7 +101,7 @@ def eval_proximal(model, gen, T, nb, n_prox, prox_window, n_rows, seed=12345):
             total_q += 1
             if eq[m].all().item():
                 correct_q += 1
-    torch.cuda.empty_cache()
+    _accel.empty_cache()
     return {
         "em": round(100.0 * correct_q / max(total_q, 1), 2),
         "correct": correct_q,
@@ -128,8 +129,8 @@ def main():
         t0 = time.time()
         print(f"\n=== Evaluating {ckpt} (mode={mode}) at T=128k ===", flush=True)
         m = UnifiedLedgerModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408,
-                               W=512, mode=mode, tie=False, rope_base=100000.0).cuda()
-        sd = torch.load(ckpt, map_location="cuda", weights_only=True)
+                               W=512, mode=mode, tie=False, rope_base=100000.0).to(_accel.DEV)
+        sd = torch.load(ckpt, map_location=_accel.DEV, weights_only=True)
         m.load_state_dict(sd)
         m.eval()
 
@@ -153,7 +154,7 @@ def main():
             "uniform_160q_sanity": r_unif,
         }
         del m
-        torch.cuda.empty_cache()
+        _accel.empty_cache()
 
     with open(args.out, "w") as f:
         json.dump(results, f, indent=2)

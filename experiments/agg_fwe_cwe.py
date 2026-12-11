@@ -13,6 +13,7 @@ import argparse, concurrent.futures, json, math, os, random, string, time
 import numpy as np
 import sentencepiece as spm
 import torch
+from pte import _accel
 import torch.nn.functional as F
 
 from ruler_8k_extrap import UnifiedLedgerModel
@@ -183,7 +184,7 @@ class AggGenerator:
         toks.extend([self.nl] * (seq_len - len(toks)))
         return toks, ans_start, len(ans), cw_id_set
 
-    def sample_batch(self, B, seq_len, task, rng, np_rng, dev="cuda"):
+    def sample_batch(self, B, seq_len, task, rng, np_rng, dev=_accel.DEV):
         ids = np.zeros((B, seq_len), dtype=np.int64)
         b_list, t_list, meta = [], [], []
         for bi in range(B):
@@ -216,7 +217,7 @@ def evaluate_agg(model, gen, task, seq_len, n_rows=200, seed=12345):
     while done < n_rows:
         b = min(bs, n_rows - done)
         ids, b_t, t_t, y_t, meta = gen.sample_batch(b, seq_len, task, rng, np_rng)
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        with _accel.autocast():
             logits = _answer_logits_any(model, ids, b_t, t_t)
         preds = logits.argmax(dim=-1).cpu().tolist()
         trues = y_t.cpu().tolist()
@@ -243,7 +244,7 @@ def evaluate_agg(model, gen, task, seq_len, n_rows=200, seed=12345):
                 if all_good:
                     em_ok += 1
         done += b
-    torch.cuda.empty_cache()
+    _accel.empty_cache()
     em = round(100.0 * em_ok / max(n_rows, 1), 2)
     if task == "cwe":
         wa = round(100.0 * word_ok / max(word_tot, 1), 2)
@@ -263,18 +264,19 @@ def main():
     ap.add_argument("--tokenizer", default="data/llama2_tokenizer.model")
     args = ap.parse_args()
 
-    torch.backends.cuda.matmul.allow_tf32 = True
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
     torch.manual_seed(args.seed); np.random.seed(args.seed)
     rng = random.Random(args.seed); np_rng = np.random.default_rng(args.seed)
     gen = AggGenerator(args.words, args.tokenizer)
 
     if args.mode == "full_attn":
-        m = FullAttnModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408, rope_base=100000.0).cuda()
+        m = FullAttnModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408, rope_base=100000.0).to(_accel.DEV)
     else:
         m = UnifiedLedgerModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408,
-                               W=512, mode="crope_logn", tie=False, rope_base=100000.0).cuda()
+                               W=512, mode="crope_logn", tie=False, rope_base=100000.0).to(_accel.DEV)
     if args.init and os.path.exists(args.init):
-        m.load_state_dict(torch.load(args.init, map_location="cuda", weights_only=True))
+        m.load_state_dict(torch.load(args.init, map_location=_accel.DEV, weights_only=True))
         print(f"Loaded --init checkpoint: {args.init}", flush=True)
     n_p = sum(p.numel() for p in set(m.parameters())) / 1e6
     decay = [p for p in set(m.parameters()) if p.ndim >= 2]
@@ -318,9 +320,9 @@ def main():
         ga = len(batches)
         loss_sum = 0.0
         for ids, b_t, t_t, y_t in batches:
-            ids = ids.cuda(non_blocking=True); b_t = b_t.cuda(non_blocking=True)
-            t_t = t_t.cuda(non_blocking=True); y_t = y_t.cuda(non_blocking=True)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            ids = ids.to(_accel.DEV, non_blocking=True); b_t = b_t.to(_accel.DEV, non_blocking=True)
+            t_t = t_t.to(_accel.DEV, non_blocking=True); y_t = y_t.to(_accel.DEV, non_blocking=True)
+            with _accel.autocast():
                 logits = _answer_logits_any(m, ids, b_t, t_t)
                 loss = F.cross_entropy(logits, y_t) / ga
             loss.backward()

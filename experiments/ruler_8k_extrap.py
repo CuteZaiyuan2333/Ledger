@@ -14,6 +14,7 @@ import argparse, gc, json, math, os, time
 import numpy as np
 import sentencepiece as spm
 import torch
+from pte import _accel
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -174,7 +175,7 @@ class Llama2RulerGenerator:
             keys.add(f"{self.adjs[rng.integers(len(self.adjs))]}-{self.nouns[rng.integers(len(self.nouns))]}")
         self.key_toks = [_mid(k) for k in sorted(keys)]
 
-    def sample_batch(self, B, T, nb_min, nb_max, n_queries, dense=False, rng=None, dev="cuda"):
+    def sample_batch(self, B, T, nb_min, nb_max, n_queries, dense=False, rng=None, dev=_accel.DEV):
         if rng is None:
             rng = np.random.default_rng()
         ids = np.zeros((B, T), dtype=np.int64)
@@ -267,7 +268,7 @@ def evaluate_ruler(model, gen, T, nb, n_queries, n_rows, dense=False, yarn_scale
     while done < n_rows:
         b = min(bs, n_rows - done)
         ids, b_t, t_t, y_t, qid_t = gen.sample_batch(b, T, nb, nb, n_queries, dense=dense, rng=rng)
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        with _accel.autocast():
             logits = model.answer_logits(ids, b_t, t_t, yarn_scale=yarn_scale)
         preds = logits.argmax(dim=-1)
         eq = (preds == y_t)
@@ -277,7 +278,7 @@ def evaluate_ruler(model, gen, T, nb, n_queries, n_rows, dense=False, yarn_scale
             if eq[m].all().item():
                 correct_q += 1
         done += b
-    torch.cuda.empty_cache()
+    _accel.empty_cache()
     return round(100.0 * correct_q / max(total_q, 1), 2)
 
 
@@ -305,7 +306,7 @@ def run_stage(model, gen_tr, gen_va, name, T, nb_min, nb_max, n_q,
         for _ in range(ga):
             is_dense = (dense_frac > 0.0) and (rng.random() < dense_frac)
             ids, b_t, t_t, y_t, _ = gen_tr.sample_batch(micro, T, nb_min, nb_max, n_q, dense=is_dense, rng=rng)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            with _accel.autocast():
                 logits = model.answer_logits(ids, b_t, t_t)
                 loss = F.cross_entropy(logits, y_t) / ga
             loss.backward()
@@ -329,8 +330,8 @@ def eval_lm(m, va, T, ns):
         s = i * (T + 1)
         if s + T + 1 > len(va): break
         ch = va[s:s + T + 1].astype(np.int64)
-        x = torch.from_numpy(ch[:-1]).view(1, T).cuda(); y = torch.from_numpy(ch[1:]).view(1, T).cuda()
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        x = torch.from_numpy(ch[:-1]).view(1, T).to(_accel.DEV); y = torch.from_numpy(ch[1:]).view(1, T).to(_accel.DEV)
+        with _accel.autocast():
             h = m.forward_hidden(x)
             tot += FastTritonChunkedCEFn.apply(h.reshape(-1, m.d_model), m.lm_head.weight, y.reshape(-1), 2048, False).item()
         c += 1
@@ -356,7 +357,7 @@ def run_lm_scale(mode: str, tr, va, out_path: str):
             continue
         torch.manual_seed(42); np.random.seed(42)
         m = UnifiedLedgerModel(vocab_size=32000, n_layers=L, d_model=D, n_heads=H, d_ff=FF,
-                               W=512, mode=mode, tie=False, rope_base=100000.0).cuda()
+                               W=512, mode=mode, tie=False, rope_base=100000.0).to(_accel.DEV)
         n_p = sum(p.numel() for p in set(m.parameters())) / 1e6
         decay = [p for p in set(m.parameters()) if p.ndim >= 2]
         nodecay = [p for p in set(m.parameters()) if p.ndim < 2]
@@ -372,8 +373,8 @@ def run_lm_scale(mode: str, tr, va, out_path: str):
             for _ in range(ga):
                 if ptr + stride + 1 > len(tr): ptr = 0
                 ch = tr[ptr:ptr + stride + 1].astype(np.int64); ptr += stride
-                x = torch.from_numpy(ch[:-1]).view(mb, 2048).cuda(); y = torch.from_numpy(ch[1:]).view(mb, 2048).cuda()
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                x = torch.from_numpy(ch[:-1]).view(mb, 2048).to(_accel.DEV); y = torch.from_numpy(ch[1:]).view(mb, 2048).to(_accel.DEV)
+                with _accel.autocast():
                     loss = FastTritonChunkedCEFn.apply(m.forward_hidden(x).reshape(-1, D), m.lm_head.weight, y.reshape(-1), 2048, False) / ga
                 loss.backward()
             torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step()
@@ -386,7 +387,7 @@ def run_lm_scale(mode: str, tr, va, out_path: str):
         results[name] = {"params_m": round(n_p, 2), "curve": curve, "ppls": ppls, "sec": dt}
         with open(out_path, "w") as f:
             json.dump({"mode": mode, "tokenizer": "llama2_32k", "results": results}, f, indent=2)
-        del m, opt; gc.collect(); torch.cuda.empty_cache()
+        del m, opt; gc.collect(); _accel.empty_cache()
 
 
 def main():
@@ -400,7 +401,8 @@ def main():
     ap.add_argument("--tokenizer", default="data/llama2_tokenizer.model")
     args = ap.parse_args()
 
-    torch.backends.cuda.matmul.allow_tf32 = True
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
     tr = np.memmap(os.path.join(args.data_dir, "train_l2.bin"), dtype=np.uint16, mode="r")
     va = np.memmap(os.path.join(args.data_dir, "val_l2.bin"), dtype=np.uint16, mode="r")
 
@@ -413,7 +415,7 @@ def main():
     gen_va = Llama2RulerGenerator(va, args.words, args.tokenizer)
 
     m = UnifiedLedgerModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408,
-                           W=512, mode=args.mode, tie=False, rope_base=100000.0).cuda()
+                           W=512, mode=args.mode, tie=False, rope_base=100000.0).to(_accel.DEV)
     n_p = sum(p.numel() for p in set(m.parameters())) / 1e6
     print(f"=== LEDGER P0 RULER [{args.mode} | Llama-2 32k | {n_p:.2f}M | W=512 | seed={args.seed}] ===", flush=True)
 
@@ -454,8 +456,10 @@ def main():
             acc = evaluate_ruler(m, gen_va, T, nb, nq, nr, dense=dense, yarn_scale=ys)
             evals[k] = acc
             print(f"  [EVAL {args.mode} s={args.seed}] {k:18s} = {acc:6.2f}% ({nr*nq} q)", flush=True)
-        except torch.cuda.OutOfMemoryError:
-            torch.cuda.empty_cache()
+        except Exception as ex:
+            if not _accel.is_oom(ex):
+                raise
+            _accel.empty_cache()
             evals[k] = "OOM"
             print(f"  [EVAL {args.mode} s={args.seed}] {k:18s} = OOM", flush=True)
         with open(args.out, "w") as f:

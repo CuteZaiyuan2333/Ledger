@@ -8,6 +8,7 @@ Ledger RULER 8k -> 16k -> 32k Continuation & Zero-Calibration Extrapolation Hori
 import argparse, json, math, os, time
 import numpy as np
 import torch
+from pte import _accel
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
@@ -43,7 +44,7 @@ def run_cont_stage(model, gen_tr, gen_va, name, T, steps, batch, micro, lr, min_
         for _ in range(ga):
             is_dense = (rng.random() < 0.25)
             ids, b_t, t_t, y_t, _ = gen_tr.sample_batch(micro, T, 1, 64, 16, dense=is_dense, rng=rng)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            with _accel.autocast():
                 h = forward_hidden_ckpt(model, ids) if use_ckpt else model.forward_hidden(ids)
                 logits = F.linear(h[b_t, t_t - 1], model.lm_head.weight).float()
                 loss = F.cross_entropy(logits, y_t) / ga
@@ -71,8 +72,10 @@ def eval_extrap_suite(model, gen_va, tag):
             acc = evaluate_ruler(model, gen_va, T, nb, nq, nr, dense=False, yarn_scale=1.0)
             out[k] = acc
             print(f"  [EVAL {tag}] {k:12s} = {acc:6.2f}% ({nr*nq} q)", flush=True)
-        except torch.cuda.OutOfMemoryError:
-            torch.cuda.empty_cache()
+        except Exception as ex:
+            if not _accel.is_oom(ex):
+                raise
+            _accel.empty_cache()
             out[k] = "OOM"
             print(f"  [EVAL {tag}] {k:12s} = OOM", flush=True)
     return out
@@ -88,7 +91,8 @@ def main():
     ap.add_argument("--tokenizer", default="data/llama2_tokenizer.model")
     args = ap.parse_args()
 
-    torch.backends.cuda.matmul.allow_tf32 = True
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
     torch.manual_seed(args.seed); np.random.seed(args.seed); rng = np.random.default_rng(args.seed)
     tr = np.memmap(os.path.join(args.data_dir, "train_l2.bin"), dtype=np.uint16, mode="r")
     va = np.memmap(os.path.join(args.data_dir, "val_l2.bin"), dtype=np.uint16, mode="r")
@@ -96,8 +100,8 @@ def main():
     gen_va = Llama2RulerGenerator(va, args.words, args.tokenizer)
 
     m = UnifiedLedgerModel(vocab_size=32000, n_layers=12, d_model=512, n_heads=4, d_ff=1408,
-                           W=512, mode="crope_logn", tie=False, rope_base=100000.0).cuda()
-    m.load_state_dict(torch.load(args.init, map_location="cuda", weights_only=True))
+                           W=512, mode="crope_logn", tie=False, rope_base=100000.0).to(_accel.DEV)
+    m.load_state_dict(torch.load(args.init, map_location=_accel.DEV, weights_only=True))
     print(f"=== LEDGER RULER 8k -> 16k -> 32k HORIZON TEST (init={args.init}) ===", flush=True)
 
     res = {"init": args.init, "mode": "crope_logn", "tokenizer": "llama2_32k", "W": 512, "stages": {}}
