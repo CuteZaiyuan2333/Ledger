@@ -3,6 +3,7 @@
 > **Forget the token, retain the information.**
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25079615.svg)](https://doi.org/10.5281/zenodo.25079615)
+[![Hugging Face Checkpoints](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Checkpoints-ffd21e.svg)](https://huggingface.co/1i23uy419234102/Ledger)
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF%20(v1.0.0)-b31b1b.svg)](https://github.com/Mr-Skeleton-Max/Ledger/releases/download/v1.0.0/Ledger_Preprint_v1.pdf)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen.svg)](https://github.com/Mr-Skeleton-Max/Ledger/releases/tag/v1.0.0)
@@ -86,7 +87,18 @@ r_s = expiry(tokens, W=512)           # Closed readable intervals I(s) = [s, r(s
 index = Index.build(tokens, W=512)    # Shared across all layers and attention heads
 ```
 
-### 2. Preparing Datasets
+### 2. Quick Verification with Pretrained Checkpoints (Hugging Face)
+
+Verified BF16 checkpoints (both **Ledger** and matched **Full Attention** controls) plus bundled validation splits (`eval_data/`) are hosted at [`1i23uy419234102/Ledger`](https://huggingface.co/1i23uy419234102/Ledger):
+
+```bash
+# Auto-downloads checkpoints from Hugging Face and verifies on GPU:
+PYTHONPATH=.:experiments python experiments/eval_checkpoint.py --task ruler --mode crope_logn --ckpt ledger_ruler_8k_s0.pt --lengths 8192 131072
+PYTHONPATH=.:experiments python experiments/eval_checkpoint.py --task ruler --mode crope_logn --ckpt ledger_ruler_32k_s2.pt --lengths 131072 262144
+PYTHONPATH=.:experiments python experiments/eval_checkpoint.py --task pg19  --mode crope_logn --layers 24 --ckpt ledger_pg19_24L_s0.pt --lengths 8192 65536
+```
+
+### 3. Preparing Full Training Datasets
 
 ```bash
 # Downloads Llama-2 32k tokenizer.model (if absent) and builds uint16 binary shards
@@ -94,7 +106,7 @@ index = Index.build(tokens, W=512)    # Shared across all layers and attention h
 python experiments/prepare_data.py --dataset all --out-dir data
 ```
 
-### 3. Reproducing Paper Experiments
+### 4. Reproducing Paper Experiments
 
 ```bash
 # 8k-trained Split-Horizon retrieval & 128k–512k zero-calibration extrapolation (Table 2 & 3)

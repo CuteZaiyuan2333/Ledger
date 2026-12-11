@@ -63,20 +63,27 @@ class FullAttnModel(torch.nn.Module):
             for m in (blk.qkv, blk.gate_up): torch.nn.init.normal_(m.weight, 0.0, 0.02)
             for m in (blk.o_proj, blk.down): torch.nn.init.normal_(m.weight, 0.0, 0.02 * rs)
 
-    def _get_rope(self, T, device):
-        if (T, device) not in self._rope_cache:
+    def _get_rope(self, T, device, yarn_scale=1.0):
+        key = (T, device, yarn_scale)
+        if key not in self._rope_cache:
             inv = 1.0 / (self.rope_base ** (torch.arange(0, self.head_dim, 2, device=device, dtype=torch.float32) / self.head_dim))
+            if yarn_scale > 1.0:
+                inv = inv / yarn_scale
             ang = torch.arange(T, device=device, dtype=torch.float32)[:, None] * inv[None, :]
-            self._rope_cache[(T, device)] = (torch.cos(ang), torch.sin(ang))
-        return self._rope_cache[(T, device)]
+            self._rope_cache[key] = (torch.cos(ang), torch.sin(ang))
+        return self._rope_cache[key]
 
-    def forward_hidden(self, ids):
+    def forward_hidden(self, ids, yarn_scale=1.0):
         B, T = ids.shape
-        cos, sin = self._get_rope(T, ids.device)
+        cos, sin = self._get_rope(T, ids.device, yarn_scale=yarn_scale)
         x = self.embed(ids)
         for blk in self.blocks:
             x = blk(x, cos, sin)
         return self.norm_f(x)
+
+    def answer_logits(self, ids, b_idx, t_idx, yarn_scale=1.0):
+        h = self.forward_hidden(ids, yarn_scale=yarn_scale)
+        return F.linear(h[b_idx, t_idx - 1], self.lm_head.weight).float()
 
 
 @torch.no_grad()
